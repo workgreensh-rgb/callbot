@@ -14,7 +14,7 @@ async function tg(method, payload) {
   return response.json();
 }
 function authorized(req) {
-  const actual = req.headers['x-callbot-selftest'];
+  const actual = req.headers['x-callbot-selftest'] || req.body?.key;
   const expected = process.env.SELFTEST_KEY;
   if (typeof actual !== 'string' || !expected) return false;
   const a = Buffer.from(actual);
@@ -23,10 +23,16 @@ function authorized(req) {
 }
 export default async function selftest(req, res) {
   const env = process.env;
-  if (req.method !== 'POST' || env.VERCEL_ENV !== 'preview' ||
+  if (env.VERCEL_ENV !== 'preview' ||
       env.VERCEL_GIT_COMMIT_REF !== 'callbot-v2-preview' ||
       !env.ADMIN_CHAT_ID || env.ISOLATED_TEST_CHAT_ID !== env.ADMIN_CHAT_ID ||
-      !authorized(req)) return res.status(404).send('not found');
+      !env.SELFTEST_KEY) return res.status(404).send('not found');
+  if (req.method === 'GET') {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    return res.status(200).send('<form method="post"><label>격리 테스트 키 <input type="password" name="key" autocomplete="off"></label><button type="submit">본인 채팅 테스트 실행</button></form>');
+  }
+  if (req.method !== 'POST' || !authorized(req))
+    return res.status(404).send('not found');
 
   const admin = env.ADMIN_CHAT_ID;
   const call = createHandler(sql, tg, env);
