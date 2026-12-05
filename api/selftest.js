@@ -38,10 +38,19 @@ export default async function selftest(req, res) {
       !env.SELFTEST_KEY) return res.status(404).send('not found');
   if (req.method === 'GET') {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    return res.status(200).send('<form method="post"><label>격리 테스트 키 <input type="password" name="key" autocomplete="off"></label><button type="submit">본인 채팅 테스트 실행</button></form>');
+    return res.status(200).send('<form method="post"><label>격리 테스트 키 <input type="password" name="key" autocomplete="off"></label><button name="mode" value="inspect" type="submit">웹훅 설정 확인</button><button name="mode" value="run" type="submit">본인 채팅 테스트 실행</button></form>');
   }
   if (req.method !== 'POST' || !authorized(req))
     return res.status(404).send('not found');
+
+  if (req.body?.mode === 'inspect') {
+    const info = await tg('getWebhookInfo', {});
+    return res.status(200).json({
+      ok: info.ok,
+      allowed_updates: info.result?.allowed_updates || null,
+      production_webhook: info.result?.url === 'https://callbot-hazel.vercel.app/api/webhook',
+    });
+  }
 
   const admin = env.ADMIN_CHAT_ID;
   const call = createHandler(sql, tg, env);
