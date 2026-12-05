@@ -138,7 +138,7 @@ export function createHandler(sql, tg, env) {
       }
       if (update.channel_post) {
         const post = update.channel_post;
-        if (!env.CHANNEL_ID || String(post.chat.id) !== String(env.CHANNEL_ID))
+        if (env.CHANNEL_ID && String(post.chat.id) !== String(env.CHANNEL_ID))
           return res.status(200).send('ignored');
         const job = await campaign(post, 'channel');
         if (!job) return res.status(200).send('already-sent');
@@ -148,7 +148,7 @@ export function createHandler(sql, tg, env) {
       }
       if (update.edited_channel_post) {
         const post = update.edited_channel_post;
-        if (!env.CHANNEL_ID || String(post.chat.id) !== String(env.CHANNEL_ID))
+        if (env.CHANNEL_ID && String(post.chat.id) !== String(env.CHANNEL_ID))
           return res.status(200).send('ignored');
         if (env.ADMIN_CHAT_ID) await send(env.ADMIN_CHAT_ID, await change(post));
         return res.status(200).send('ok');

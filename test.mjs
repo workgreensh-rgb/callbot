@@ -70,7 +70,11 @@ const original = { chat: { id: 10, type: 'private' }, from: { id: 10 }, message_
 assert.equal(await run({ message: original }, 'wrong'), 401);
 assert.equal(state.calls.length, 0);
 await run({ channel_post: { chat: { id: 30 }, message_id: 1, text: '채널 테스트' } });
-assert.equal(state.campaigns.length, 0); // CHANNEL_ID 미설정이면 발송 금지
+assert.equal(state.campaigns.length, 1); // 기존 동작: CHANNEL_ID 미설정 시 채널 발송
+assert.equal(state.calls.filter(x => x.method === 'copyMessage').length, 2);
+state.campaigns.length = 0;
+state.deliveries.length = 0;
+state.calls.length = 0;
 assert.equal(await run({ message: { ...original, chat: { id: 11, type: 'private' }, from: { id: 11 } } }), 200);
 assert.equal(state.campaigns.length, 0);
 assert.equal(await run({ message: original }), 200);
