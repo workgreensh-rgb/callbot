@@ -16,7 +16,7 @@
 1. 운영 소스의 바이트 비교는 완료했다.
 2. Claude가 Neon `main`의 자식 백업 브랜치 `backup-callbot-v2-20261204`를 생성했다(2026-12-04). 본 배포 작업에서는 기존 테이블을 변경하지 않는다.
 3. 백업 뒤 `schema.sql`을 기존 DB에 적용한다. `recipients` 테이블은 변경하지 않는다.
-4. Vercel에 `CHANNEL_ID`를 운영 채널 ID로 설정한다. 현재 환경에는 이 변수가 보이지 않았다. 새 코드는 이 값이 없으면 채널 게시물을 무시한다.
+4. 운영 Vercel에 `CHANNEL_ID`가 없으면 기존 버전처럼 봇에 연결된 채널 게시물을 처리한다. 운영 채널 ID를 확인한 뒤 설정하면 해당 채널만 허용한다.
 5. 미리보기 배포에 `ISOLATED_TEST_CHAT_ID`를 `ADMIN_CHAT_ID`와 동일하게 설정한다. 그러면 `recipients`를 조회하지 않고 모든 발송을 관리자 본인 채팅으로만 보낸다. 두 값이 다르면 서비스가 시작되지 않는다. 실제 Telegram API로 확인·취소·중복 클릭·수정·첨부 교체·회수를 검증한 다음 운영 배포에서는 `ISOLATED_TEST_CHAT_ID`를 설정하지 않는다.
 6. 운영 웹훅의 `allowed_updates`에 `message`, `edited_message`, `channel_post`, `edited_channel_post`, `callback_query`가 포함되는지 확인한다.
 7. 2026-12-04 운영 배포 승인을 받았다. 위 백업·설정·검증을 완료한 뒤 기존 프로젝트에 적용한다. 실제 투자 콜로 전체 발송 테스트를 하지 않는다.
