@@ -341,6 +341,14 @@ export function createHandler(sql, tg, env, personalFactory = null) {
         await send(chatId, '이 봇은 콜 메시지 발송 전용입니다.\n이 채팅에 남기신 메시지는 발신자에게 전달되지 않습니다. 문의는 발신자에게 직접 연락 부탁드립니다.\n\n수신 중단 /stop · 수신 재개 /start');
         return res.status(200).send('ok');
       }
+      // Preview only: admin sends /restore to point the bot back at production (no browser needed).
+      if (env.VERCEL_ENV === 'preview' && personalOn() && /^\/restore(?:\s|$)/.test(value)) {
+        const url = `https://${env.PRODUCTION_HOST || 'callbot-hazel.vercel.app'}/api/webhook`;
+        const r = await tg('setWebhook', { url, secret_token: env.TG_SECRET,
+          allowed_updates: ['message', 'edited_message', 'channel_post', 'edited_channel_post', 'callback_query'] });
+        await send(chatId, r.ok ? `운영 복구 완료: 봇 연결 → ${new URL(url).host}` : `운영 복구 실패: ${r.description || 'unknown'} (다시 /restore)`);
+        return res.status(200).send('ok');
+      }
       if (/^\/list(?:\s|$)/.test(value)) {
         const rows = await sql`SELECT chat_id, name, added_at FROM recipients ORDER BY added_at`;
         let text = rows.length

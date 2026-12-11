@@ -252,4 +252,19 @@ const click = (data) => ({ callback_query: { id: 'c', from: admin, data, message
   assert.deepEqual(st.pf, ['8007'], 'personal forward to the registered real target');
 }
 
-console.log('PASS v2.1: 1인 실전 시험 모드(봇=본인만, 개인=등록 대상), 웹훅 관리(미리보기 전용·고정 대상), 대상 추가/중복 경고/삭제, 발송 확인 인원, 관리자 원본 사본, 개인 포워딩, 중복 클릭 차단, 수정→회수 후 재전달, 회수, 원본 불명확 시 미발송, 부분 실패, 격리 모드(본인 저장함만), 연결 종료');
+// 10. /restore (preview only, admin only)
+{
+  const calls = [];
+  const tg = async (m, p) => { calls.push([m, p]); return { ok: true, result: {} }; };
+  const mk = env => createHandler(async () => [], tg, { TG_SECRET: 's', ADMIN_CHAT_ID: '10', ...env }, async () => ({ close() {} }));
+  const res = () => ({ status() { return this; }, send() { return this; } });
+  const post = (h, from) => h({ method: 'POST', headers: { 'x-telegram-bot-api-secret-token': 's' }, body: { message: { message_id: 1, chat: { id: from, type: 'private' }, from: { id: from }, text: '/restore' } } }, res());
+  await post(mk({ VERCEL_ENV: 'preview' }), 10);
+  assert.equal(calls.find(c => c[0] === 'setWebhook')[1].url, 'https://callbot-hazel.vercel.app/api/webhook');
+  calls.length = 0; await post(mk({ VERCEL_ENV: 'preview' }), 99);
+  assert.ok(!calls.some(c => c[0] === 'setWebhook'), 'non-admin cannot restore');
+  calls.length = 0; await post(mk({ VERCEL_ENV: 'production' }), 10);
+  assert.ok(!calls.some(c => c[0] === 'setWebhook'), 'not active in production');
+}
+
+console.log('PASS v2.1: /restore(미리보기·관리자 전용), 1인 실전 시험 모드(봇=본인만, 개인=등록 대상), 웹훅 관리(미리보기 전용·고정 대상), 대상 추가/중복 경고/삭제, 발송 확인 인원, 관리자 원본 사본, 개인 포워딩, 중복 클릭 차단, 수정→회수 후 재전달, 회수, 원본 불명확 시 미발송, 부분 실패, 격리 모드(본인 저장함만), 연결 종료');
