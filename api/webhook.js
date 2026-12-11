@@ -49,7 +49,10 @@ export function createHandler(sql, tg, env, personalFactory = null) {
   }
   // Isolated test: the only personal target is the admin's own Saved Messages.
   async function personalTargets() {
-    if (isIsolated()) return [{ user_id: 0, self: true, name: '저장한 메시지(격리 테스트)' }];
+    // PERSONAL_REAL_TARGETS=on (preview only): bot broadcast stays isolated to the admin,
+    // but personal forwarding goes to the registered real targets — for a one-person live trial.
+    if (isIsolated() && !(env.PERSONAL_REAL_TARGETS === 'on' && env.VERCEL_ENV === 'preview'))
+      return [{ user_id: 0, self: true, name: '저장한 메시지(격리 테스트)' }];
     return sql`SELECT user_id, access_hash, name FROM callbot_personal_targets ORDER BY added_at, user_id`;
   }
   const pcount = rows => `성공 ${rows.filter(x => x.status === 'sent').length}명 · 실패 ${rows.filter(x => x.status === 'failed').length}명 · 확인 필요 ${rows.filter(x => x.status === 'sending').length}명`;

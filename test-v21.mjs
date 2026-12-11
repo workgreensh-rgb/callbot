@@ -223,4 +223,33 @@ const click = (data) => ({ callback_query: { id: 'c', from: admin, data, message
   assert.equal(r.t, 'ok'); assert.equal(w.calls.length, 0, 'disabled without PERSONAL_FWD');
 }
 
-console.log('PASS v2.1: 웹훅 관리(미리보기 전용·고정 대상), 대상 추가/중복 경고/삭제, 발송 확인 인원, 관리자 원본 사본, 개인 포워딩, 중복 클릭 차단, 수정→회수 후 재전달, 회수, 원본 불명확 시 미발송, 부분 실패, 격리 모드(본인 저장함만), 연결 종료');
+// 9. isolated + PERSONAL_REAL_TARGETS on preview: bot copy only to admin, personal to DB targets
+{
+  const st = { campaigns: [], deliveries: [], pdel: [], drafts: [], pf: [], copies: [] };
+  const sql = async (parts, ...v) => {
+    const q = parts.join('?').replace(/\s+/g, ' ').trim();
+    if (q.startsWith('INSERT INTO callbot_drafts')) { st.drafts.push({ id: 1, status: 'pending' }); return [{ id: 1 }]; }
+    if (q.startsWith('UPDATE callbot_drafts')) { const r = st.drafts[0]; if (q.includes("'sending'") && r.status !== 'pending') return []; r.status = 'x'; return [r]; }
+    if (q.startsWith('INSERT INTO callbot_campaigns')) { const r = { id: 1, source_kind: v[2] }; st.campaigns.push(r); return [r]; }
+    if (q.startsWith('INSERT INTO callbot_deliveries')) return [{ chat_id: v[1] }];
+    if (q.startsWith('UPDATE callbot_deliveries')) return [];
+    if (q.startsWith('SELECT status FROM callbot_deliveries')) return [{ status: 'sent' }];
+    if (q.startsWith('SELECT user_id, access_hash, name FROM callbot_personal_targets')) return [{ user_id: '8007', access_hash: 'h', name: 't' }];
+    if (q.startsWith('INSERT INTO callbot_personal_deliveries')) { st.pdel.push({ t: v[1] }); return [{ target_user_id: v[1] }]; }
+    if (q.startsWith('UPDATE callbot_personal_deliveries')) return [];
+    if (q.startsWith('SELECT status FROM callbot_personal_deliveries')) return [{ status: 'sent' }];
+    if (q.startsWith('SELECT chat_id FROM recipients')) throw new Error('recipients must not be read in isolated mode');
+    throw new Error('Unexpected SQL: ' + q);
+  };
+  const tg = async (m, p) => { if (m === 'copyMessage') st.copies.push(p.chat_id); return { ok: true, result: { message_id: 1, username: 'sh_call_bot' } }; };
+  const factory = async () => ({ findSource: async () => 42, forward: async (b, t) => { st.pf.push(t.self ? 'self' : String(t.user_id)); return 9; }, close() {} });
+  const h = createHandler(sql, tg, { TG_SECRET: 's', ADMIN_CHAT_ID: '10', ISOLATED_TEST_CHAT_ID: '10', PERSONAL_REAL_TARGETS: 'on', VERCEL_ENV: 'preview' }, factory);
+  const res = () => ({ status() { return this; }, send() { return this; } });
+  const hdr = { 'x-telegram-bot-api-secret-token': 's' };
+  await h({ method: 'POST', headers: hdr, body: { message: { message_id: 5, chat: { id: 10, type: 'private' }, from: { id: 10 }, text: 'x' } } }, res());
+  await h({ method: 'POST', headers: hdr, body: { callback_query: { id: 'c', from: { id: 10 }, data: 'send:1', message: { chat: { id: 10 } } } } }, res());
+  assert.deepEqual(st.copies, ['10'], 'bot copy only to admin');
+  assert.deepEqual(st.pf, ['8007'], 'personal forward to the registered real target');
+}
+
+console.log('PASS v2.1: 1인 실전 시험 모드(봇=본인만, 개인=등록 대상), 웹훅 관리(미리보기 전용·고정 대상), 대상 추가/중복 경고/삭제, 발송 확인 인원, 관리자 원본 사본, 개인 포워딩, 중복 클릭 차단, 수정→회수 후 재전달, 회수, 원본 불명확 시 미발송, 부분 실패, 격리 모드(본인 저장함만), 연결 종료');
