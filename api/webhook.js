@@ -57,8 +57,16 @@ export function createHandler(sql, tg, env, personalFactory = null) {
   }
   const pcount = rows => `성공 ${rows.filter(x => x.status === 'sent').length}명 · 실패 ${rows.filter(x => x.status === 'failed').length}명 · 확인 필요 ${rows.filter(x => x.status === 'sending').length}명`;
 
-  async function personalSend(job, sinceSec) {
-    const targets = await personalTargets();
+  // Saved Messages log (user_id -1): a copy of every sent call + a one-line summary.
+  // Skipped in pure isolated mode, where the only target is already Saved Messages.
+  const LOG_ID = -1;
+  const logOn = () => env.PERSONAL_LOG !== 'off' &&
+    !(isIsolated() && !(env.PERSONAL_REAL_TARGETS === 'on' && env.VERCEL_ENV === 'preview'));
+  const kst = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(5, 16).replace('-', '/').replace('T', ' ');
+
+  async function personalSend(job, sinceSec, botReport) {
+    const baseTargets = await personalTargets();
+    const targets = logOn() ? [...baseTargets, { user_id: LOG_ID, self: true, name: '저장한 메시지(발송 기록)' }] : baseTargets;
     if (!targets.length) return null;
     const client = await pf(), bot = await botUsername();
     let sourceId = null;
@@ -84,7 +92,17 @@ export function createHandler(sql, tg, env, personalFactory = null) {
       }
       await sleep(700);
     }
-    return `개인 채팅: ${pcount(await sql`SELECT status FROM callbot_personal_deliveries WHERE campaign_id = ${job.id}`)}`;
+    const rows = await sql`SELECT target_user_id, status FROM callbot_personal_deliveries WHERE campaign_id = ${job.id}`;
+    const people = rows.filter(r => Number(r.target_user_id) !== LOG_ID);
+    const report = `개인 채팅: ${pcount(people)}`;
+    if (logOn()) {
+      const names = baseTargets.filter(t => people.some(r => String(r.target_user_id) === String(t.user_id) && r.status === 'sent'))
+        .map(t => (t.name || '').replace(/\s*\(@[^)]*\)/, '')).join(', ');
+      try {
+        await client.sendSelf(`📤 발송 기록 ${kst()} KST\n봇 구독: ${botReport || '-'}\n${report}${names ? ` (${names})` : ''}`);
+      } catch { /* log is best-effort */ }
+    }
+    return report;
   }
   // Correction = delete the old forward in each personal chat, then forward the edited copy again.
   async function personalChange(source, revoke) {
@@ -99,7 +117,7 @@ export function createHandler(sql, tg, env, personalFactory = null) {
     const client = await pf(), bot = await botUsername();
     let success = 0, failed = 0;
     for (const r of rows) {
-      const t = { user_id: r.target_user_id, access_hash: r.access_hash, self: String(r.target_user_id) === '0' };
+      const t = { user_id: r.target_user_id, access_hash: r.access_hash, self: Number(r.target_user_id) <= 0 };
       try {
         await client.remove(t, r.forwarded_message_id);
         if (revoke) {
@@ -110,15 +128,19 @@ export function createHandler(sql, tg, env, personalFactory = null) {
           await sql`UPDATE callbot_personal_deliveries SET forwarded_message_id = ${fwd}, updated_at = now()
             WHERE campaign_id = ${jobs[0].id} AND target_user_id = ${r.target_user_id}`;
         }
-        success++;
+        if (Number(r.target_user_id) !== LOG_ID) success++;
       } catch (error) {
-        failed++;
+        if (Number(r.target_user_id) !== LOG_ID) failed++;
         await sql`UPDATE callbot_personal_deliveries SET error = ${String(error.message || error).slice(0, 300)},
           updated_at = now() WHERE campaign_id = ${jobs[0].id} AND target_user_id = ${r.target_user_id}`;
       }
       await sleep(700);
     }
-    return `개인 채팅 ${revoke ? '회수' : '회수 후 재전달'}: 성공 ${success}명 · 실패 ${failed}명`;
+    const line = `개인 채팅 ${revoke ? '회수' : '회수 후 재전달'}: 성공 ${success}명 · 실패 ${failed}명`;
+    if (logOn() && rows.some(r => Number(r.target_user_id) === LOG_ID)) {
+      try { await client.sendSelf(`📤 ${revoke ? '회수' : '정정'} 기록 ${kst()} KST\n${line}`); } catch { /* best-effort */ }
+    }
+    return line;
   }
   async function withPersonal(source, base, revoke = false) {
     if (!personalOn()) return base;
@@ -285,7 +307,7 @@ export function createHandler(sql, tg, env, personalFactory = null) {
         await sql`UPDATE callbot_drafts SET status = 'sent' WHERE id = ${id}`;
         let personalReport = null;
         if (personalOn()) {
-          try { personalReport = await personalSend(job, sinceSec); }
+          try { personalReport = await personalSend(job, sinceSec, report); }
           catch (error) { personalReport = `개인 채팅 처리 오류: ${String(error.message || error).slice(0, 120)}`; }
         }
         await send(chatId, `전체 발송 결과: ${report}` + (personalReport ? `\n${personalReport}` : ''));

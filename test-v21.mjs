@@ -75,7 +75,7 @@ function world({ isolated = false, ambiguous = false, failTarget = null } = {}) 
       else if (q.includes('SET error')) row.error = v[0];
       return [];
     }
-    if (q.startsWith('SELECT status FROM callbot_personal_deliveries')) return st.pdel.filter(x => x.campaign_id === v[0]);
+    if (q.startsWith('SELECT target_user_id, status FROM callbot_personal_deliveries')) return st.pdel.filter(x => x.campaign_id === v[0]);
     if (q.startsWith('SELECT d.target_user_id')) return st.pdel.filter(x => x.campaign_id === v[0] && x.status === 'sent')
       .map(x => ({ ...x, access_hash: st.ptargets.find(t => t.user_id === x.target_user_id)?.access_hash ?? null }));
     throw new Error('Unexpected SQL: ' + q);
@@ -95,6 +95,7 @@ function world({ isolated = false, ambiguous = false, failTarget = null } = {}) 
         st.pf.push(['fwd', bot, t.self ? 'self' : String(t.user_id), src]); return ++fwdSeq;
       },
       async remove(t, id) { st.pf.push(['del', t.self ? 'self' : String(t.user_id), Number(id)]); },
+      async sendSelf(text) { st.pf.push(['log', text]); },
       async search(q) {
         const all = [{ user_id: '301', access_hash: 'h301', name: '김매니저 (@kim)' },
           { user_id: '21', access_hash: 'h21', name: '박매니저' }];
@@ -144,7 +145,9 @@ const click = (data) => ({ callback_query: { id: 'c', from: admin, data, message
   await w.post(click('send:1'));
   const copies = w.st.calls.filter(c => c.method === 'copyMessage').map(c => c.payload.chat_id);
   assert.deepEqual(copies.sort(), [20, 21, '10'].sort(), 'admin copy added as forward source');
-  assert.deepEqual(w.st.pf.filter(x => x[0] === 'fwd').map(x => x[2]), ['301', '302']);
+  assert.deepEqual(w.st.pf.filter(x => x[0] === 'fwd').map(x => x[2]), ['301', '302', 'self'], 'two people + Saved Messages log copy');
+  const log = w.st.pf.find(x => x[0] === 'log')[1];
+  assert.match(log, /📤 발송 기록 .* KST\n봇 구독: 성공 3명.*\n개인 채팅: 성공 2명 · 실패 0명 · 확인 필요 0명 \(김, 이\)/);
   assert.ok(w.st.pf.every(x => x[0] !== 'fwd' || x[3] === 4242));
   assert.match(w.lastText(), /전체 발송 결과: 성공 3명.*\n개인 채팅: 성공 2명 · 실패 0명/);
   const before = w.st.pf.length;
@@ -154,14 +157,14 @@ const click = (data) => ({ callback_query: { id: 'c', from: admin, data, message
   // 3. edit original -> bot edit + personal delete & re-forward
   await w.post({ edited_message: { message_id: 5, chat, from: admin, text: '삼성E&A 비중확대 [TEST 수정]' } });
   const tail = w.st.pf.slice(before);
-  assert.deepEqual(tail.map(x => x[0]), ['del', 'fwd', 'del', 'fwd']);
+  assert.deepEqual(tail.map(x => x[0]), ['del', 'fwd', 'del', 'fwd', 'del', 'fwd', 'log']);
   assert.match(w.lastText(), /수정: 성공 3명.*\n개인 채팅 회수 후 재전달: 성공 2명/);
   assert.ok(w.st.pdel.every(x => x.forwarded_message_id >= 9003), 'new forward ids stored');
 
   // 4. revoke -> delete only
   const b2 = w.st.pf.length;
   await w.post({ message: { message_id: 6, chat, from: admin, text: '/revoke', reply_to_message: { message_id: 5, chat } } });
-  assert.deepEqual(w.st.pf.slice(b2).map(x => x[0]), ['del', 'del']);
+  assert.deepEqual(w.st.pf.slice(b2).map(x => x[0]), ['del', 'del', 'del', 'log']);
   assert.ok(w.st.pdel.every(x => x.status === 'revoked'));
   assert.match(w.lastText(), /개인 채팅 회수: 성공 2명/);
   assert.equal(w.st.opened, w.st.closed);
@@ -184,6 +187,7 @@ const click = (data) => ({ callback_query: { id: 'c', from: admin, data, message
   await w.post(msg(5, 'x'));
   await w.post(click('send:1'));
   assert.match(w.lastText(), /개인 채팅: 성공 1명 · 실패 1명/);
+  assert.match(w.st.pf.find(x => x[0] === 'log')[1], /\(a\)$/, 'summary lists only delivered names');
   assert.equal(w.st.pdel.find(x => x.target_user_id === '302').error, 'PEER_ID_INVALID');
 }
 
@@ -196,6 +200,7 @@ const click = (data) => ({ callback_query: { id: 'c', from: admin, data, message
   await w.post(click('send:1'));
   assert.deepEqual(w.st.calls.filter(c => c.method === 'copyMessage').map(c => c.payload.chat_id), ['10']);
   assert.deepEqual(w.st.pf.filter(x => x[0] === 'fwd').map(x => x[2]), ['self']);
+  assert.ok(!w.st.pf.some(x => x[0] === 'log'), 'no extra log in pure isolated mode');
 }
 
 // 8. preview-only webhook admin: fixed targets, blocked outside preview or without flag
@@ -237,19 +242,19 @@ const click = (data) => ({ callback_query: { id: 'c', from: admin, data, message
     if (q.startsWith('SELECT user_id, access_hash, name FROM callbot_personal_targets')) return [{ user_id: '8007', access_hash: 'h', name: 't' }];
     if (q.startsWith('INSERT INTO callbot_personal_deliveries')) { st.pdel.push({ t: v[1] }); return [{ target_user_id: v[1] }]; }
     if (q.startsWith('UPDATE callbot_personal_deliveries')) return [];
-    if (q.startsWith('SELECT status FROM callbot_personal_deliveries')) return [{ status: 'sent' }];
+    if (q.startsWith('SELECT target_user_id, status FROM callbot_personal_deliveries')) return st.pdel.map(x => ({ target_user_id: x.t, status: 'sent' }));
     if (q.startsWith('SELECT chat_id FROM recipients')) throw new Error('recipients must not be read in isolated mode');
     throw new Error('Unexpected SQL: ' + q);
   };
   const tg = async (m, p) => { if (m === 'copyMessage') st.copies.push(p.chat_id); return { ok: true, result: { message_id: 1, username: 'sh_call_bot' } }; };
-  const factory = async () => ({ findSource: async () => 42, forward: async (b, t) => { st.pf.push(t.self ? 'self' : String(t.user_id)); return 9; }, close() {} });
+  const factory = async () => ({ findSource: async () => 42, forward: async (b, t) => { st.pf.push(t.self ? 'self' : String(t.user_id)); return 9; }, sendSelf: async () => st.pf.push('log'), close() {} });
   const h = createHandler(sql, tg, { TG_SECRET: 's', ADMIN_CHAT_ID: '10', ISOLATED_TEST_CHAT_ID: '10', PERSONAL_REAL_TARGETS: 'on', VERCEL_ENV: 'preview' }, factory);
   const res = () => ({ status() { return this; }, send() { return this; } });
   const hdr = { 'x-telegram-bot-api-secret-token': 's' };
   await h({ method: 'POST', headers: hdr, body: { message: { message_id: 5, chat: { id: 10, type: 'private' }, from: { id: 10 }, text: 'x' } } }, res());
   await h({ method: 'POST', headers: hdr, body: { callback_query: { id: 'c', from: { id: 10 }, data: 'send:1', message: { chat: { id: 10 } } } } }, res());
   assert.deepEqual(st.copies, ['10'], 'bot copy only to admin');
-  assert.deepEqual(st.pf, ['8007'], 'personal forward to the registered real target');
+  assert.deepEqual(st.pf, ['8007', 'self', 'log'], 'real target + Saved Messages log copy + summary');
 }
 
 // 10. /restore (preview only, admin only)
@@ -267,4 +272,4 @@ const click = (data) => ({ callback_query: { id: 'c', from: admin, data, message
   assert.ok(!calls.some(c => c[0] === 'setWebhook'), 'not active in production');
 }
 
-console.log('PASS v2.1: /restore(미리보기·관리자 전용), 1인 실전 시험 모드(봇=본인만, 개인=등록 대상), 웹훅 관리(미리보기 전용·고정 대상), 대상 추가/중복 경고/삭제, 발송 확인 인원, 관리자 원본 사본, 개인 포워딩, 중복 클릭 차단, 수정→회수 후 재전달, 회수, 원본 불명확 시 미발송, 부분 실패, 격리 모드(본인 저장함만), 연결 종료');
+console.log('PASS v2.1: 저장한 메시지 발송 기록(원본+요약, 정정·회수 반영), /restore(미리보기·관리자 전용), 1인 실전 시험 모드(봇=본인만, 개인=등록 대상), 웹훅 관리(미리보기 전용·고정 대상), 대상 추가/중복 경고/삭제, 발송 확인 인원, 관리자 원본 사본, 개인 포워딩, 중복 클릭 차단, 수정→회수 후 재전달, 회수, 원본 불명확 시 미발송, 부분 실패, 격리 모드(본인 저장함만), 연결 종료');
