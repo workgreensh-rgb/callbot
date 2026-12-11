@@ -206,7 +206,34 @@ export function createHandler(sql, tg, env, personalFactory = null) {
     }
     return `${revoke ? '회수' : replacement ? '첨부 교체' : '수정'}: 성공 ${success}명 · 실패 ${failed}명`;
   }
+  // Preview-only webhook switch, so nobody has to handle the bot token by hand.
+  // Reachable only on a Vercel *preview* deployment (behind Vercel Authentication) with
+  // PERSONAL_FWD=on. Targets are fixed: this preview, or the production domain.
+  async function webhookAdmin(req, res) {
+    const action = new URL(req.url, 'http://x').searchParams.get('action') || 'status';
+    const allowed = ['message', 'edited_message', 'channel_post', 'edited_channel_post', 'callback_query'];
+    const show = async () => {
+      const i = (await tg('getWebhookInfo', {})).result || {};
+      let host = '(none)'; try { host = new URL(i.url).host; } catch { /* empty */ }
+      return { host, pending: i.pending_update_count || 0, last_error: i.last_error_message || null };
+    };
+    let result = null;
+    if (action === 'preview') {
+      if (!env.VERCEL_BRANCH_URL || !env.VERCEL_AUTOMATION_BYPASS_SECRET)
+        return res.status(400).json({ error: 'VERCEL_BRANCH_URL or VERCEL_AUTOMATION_BYPASS_SECRET missing' });
+      const url = `https://${env.VERCEL_BRANCH_URL}/api/webhook?x-vercel-protection-bypass=${encodeURIComponent(env.VERCEL_AUTOMATION_BYPASS_SECRET)}`;
+      result = await tg('setWebhook', { url, secret_token: env.TG_SECRET, allowed_updates: allowed });
+    } else if (action === 'production') {
+      const url = `https://${env.PRODUCTION_HOST || 'callbot-hazel.vercel.app'}/api/webhook`;
+      result = await tg('setWebhook', { url, secret_token: env.TG_SECRET, allowed_updates: allowed });
+    }
+    return res.status(200).json({ action, ok: result ? !!result.ok : null,
+      description: result?.description || null, webhook: await show() });
+  }
+
   const handle = async (req, res) => {
+    if (req.method === 'GET' && env.VERCEL_ENV === 'preview' && personalOn() &&
+        /[?&]admin=webhook(?:&|$)/.test(req.url || '')) return webhookAdmin(req, res);
     if (req.method !== 'POST') return res.status(200).send('ok');
     if (!env.TG_SECRET || req.headers['x-telegram-bot-api-secret-token'] !== env.TG_SECRET)
       return res.status(401).send('unauthorized');

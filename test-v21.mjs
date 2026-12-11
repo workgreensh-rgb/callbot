@@ -198,4 +198,29 @@ const click = (data) => ({ callback_query: { id: 'c', from: admin, data, message
   assert.deepEqual(w.st.pf.filter(x => x[0] === 'fwd').map(x => x[2]), ['self']);
 }
 
-console.log('PASS v2.1: 대상 추가/중복 경고/삭제, 발송 확인 인원, 관리자 원본 사본, 개인 포워딩, 중복 클릭 차단, 수정→회수 후 재전달, 회수, 원본 불명확 시 미발송, 부분 실패, 격리 모드(본인 저장함만), 연결 종료');
+// 8. preview-only webhook admin: fixed targets, blocked outside preview or without flag
+{
+  const mk = (env) => {
+    const calls = [];
+    const h = createHandler(async () => [], async (m, p) => { calls.push([m, p]); return m === 'getWebhookInfo' ? { ok: true, result: { url: 'https://x.vercel.app/api/webhook', pending_update_count: 0 } } : { ok: true }; },
+      { TG_SECRET: 's', ADMIN_CHAT_ID: '10', ...env }, env.noflag ? null : async () => ({ close() {} }));
+    return { h, calls };
+  };
+  const run = async (w, url) => { const res = { j: null, t: null, c: 0, status(c) { this.c = c; return this; }, json(j) { this.j = j; return this; }, send(t) { this.t = t; return this; } };
+    await w.h({ method: 'GET', url, headers: {} }, res); return res; };
+  let w = mk({ VERCEL_ENV: 'preview', VERCEL_BRANCH_URL: 'b.vercel.app', VERCEL_AUTOMATION_BYPASS_SECRET: 'k' });
+  let r = await run(w, '/api/webhook?admin=webhook&action=preview');
+  const sw = w.calls.find(c => c[0] === 'setWebhook')[1];
+  assert.equal(sw.url, 'https://b.vercel.app/api/webhook?x-vercel-protection-bypass=k'); assert.equal(sw.secret_token, 's');
+  assert.equal(r.j.ok, true); assert.equal(r.j.webhook.host, 'x.vercel.app');
+  r = await run(w, '/api/webhook?admin=webhook&action=production');
+  assert.equal(w.calls.filter(c => c[0] === 'setWebhook').at(-1)[1].url, 'https://callbot-hazel.vercel.app/api/webhook');
+  w = mk({ VERCEL_ENV: 'production' });
+  r = await run(w, '/api/webhook?admin=webhook&action=preview');
+  assert.equal(r.t, 'ok'); assert.equal(w.calls.length, 0, 'disabled in production');
+  w = mk({ VERCEL_ENV: 'preview', noflag: true });
+  r = await run(w, '/api/webhook?admin=webhook&action=preview');
+  assert.equal(r.t, 'ok'); assert.equal(w.calls.length, 0, 'disabled without PERSONAL_FWD');
+}
+
+console.log('PASS v2.1: 웹훅 관리(미리보기 전용·고정 대상), 대상 추가/중복 경고/삭제, 발송 확인 인원, 관리자 원본 사본, 개인 포워딩, 중복 클릭 차단, 수정→회수 후 재전달, 회수, 원본 불명확 시 미발송, 부분 실패, 격리 모드(본인 저장함만), 연결 종료');
