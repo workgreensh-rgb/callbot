@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>콜봇 관리</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #fff); --bg2: var(--tg-theme-secondary-bg-color, #f2f3f5);
+    --tx: var(--tg-theme-text-color, #111); --hint: var(--tg-theme-hint-color, #8a8f98);
+    --link: var(--tg-theme-link-color, #2a7ae2); --btn: var(--tg-theme-button-color, #2a7ae2);
+    --btx: var(--tg-theme-button-text-color, #fff); --ok: #2e9d57; --bad: #d64545; --warn: #c98a12;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+    background: var(--bg2); color: var(--tx); padding-bottom: calc(84px + env(safe-area-inset-bottom)); }
+  header { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 12px 16px 8px; border-bottom: 1px solid rgba(0,0,0,.06); }
+  header h1 { margin: 0; font-size: 18px; }
+  header .sub { color: var(--hint); font-size: 13px; }
+  .tabs { display: flex; gap: 6px; margin-top: 10px; overflow-x: auto; }
+  .tabs button { border: 0; background: var(--bg2); color: var(--tx); padding: 7px 12px; border-radius: 16px; font-size: 14px; white-space: nowrap; }
+  .tabs button.on { background: var(--btn); color: var(--btx); }
+  main { padding: 12px; }
+  .card { background: var(--bg); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; }
+  .row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid rgba(0,0,0,.06); }
+  .row:last-child { border-bottom: 0; }
+  .av { width: 36px; height: 36px; border-radius: 50%; flex: none; display: grid; place-items: center; color: #fff; font-weight: 600; font-size: 15px; }
+  .grow { flex: 1; min-width: 0; }
+  .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .meta { color: var(--hint); font-size: 12.5px; }
+  .pill { display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 10px; background: var(--bg2); color: var(--tx); border: 0; }
+  .pill.p { background: #e5f0ff; color: #1d5fbf; } .pill.b { background: #efe9ff; color: #5b3cc4; }
+  .pill.ok { background: #e3f5ea; color: var(--ok); } .pill.bad { background: #fde8e8; color: var(--bad); }
+  .pill.warn { background: #fdf1dc; color: var(--warn); } .pill.mute { color: var(--hint); }
+  input[type=search], input[type=text] { width: 100%; border: 0; background: var(--bg2); color: var(--tx); border-radius: 10px; padding: 10px 12px; font-size: 15px; }
+  input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--btn); flex: none; }
+  .btn { border: 0; background: var(--btn); color: var(--btx); border-radius: 10px; padding: 12px; font-size: 15px; font-weight: 600; width: 100%; }
+  .btn.ghost { background: var(--bg2); color: var(--tx); font-weight: 500; }
+  .btn.danger { background: #fde8e8; color: var(--bad); }
+  .btn:disabled { opacity: .45; }
+  .bar .btn { white-space: nowrap; }
+  .bar .btn.ghost { flex: 0 0 auto !important; width: auto; padding: 12px 16px; }
+  .bar { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); box-shadow: 0 -1px 0 rgba(0,0,0,.08); display: flex; gap: 8px; z-index: 6; }
+  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .tile { background: var(--bg); border-radius: 12px; padding: 16px 14px; border: 0; text-align: left; color: var(--tx); font-size: 15px; }
+  .tile b { display: block; font-size: 22px; margin-bottom: 6px; }
+  .hint { color: var(--hint); font-size: 13px; }
+  .seg { display: flex; background: var(--bg2); border-radius: 10px; padding: 3px; }
+  .seg button { flex: 1; border: 0; background: transparent; padding: 8px; border-radius: 8px; color: var(--tx); font-size: 14px; }
+  .seg button.on { background: var(--bg); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  .stat { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; text-align: center; }
+  .stat div { background: var(--bg2); border-radius: 8px; padding: 6px 0; } .stat b { display: block; font-size: 17px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+  .empty { text-align: center; color: var(--hint); padding: 24px 0; }
+  .preview { white-space: pre-wrap; background: var(--bg2); border-radius: 8px; padding: 8px 10px; font-size: 13.5px; max-height: 120px; overflow: auto; }
+  a { color: var(--link); }
+  .toast { position: fixed; left: 50%; bottom: calc(92px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: rgba(0,0,0,.8); color: #fff; padding: 8px 14px; border-radius: 18px; font-size: 14px; z-index: 9; max-width: 90%; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">콜봇 관리</h1>
+  <div class="sub" id="subtitle">sh_call_bot · 관리자 전용</div>
+  <div class="tabs" id="tabs"></div>
+</header>
+<main id="main"><div class="empty">불러오는 중…</div></main>
+<div class="bar" id="bar" hidden></div>
+<script>
+const tg = window.Telegram?.WebApp; tg?.ready(); tg?.expand();
+const Q = new URLSearchParams(location.search);
+const BYPASS = Q.get('x-vercel-protection-bypass');
+const S = { tab: Q.get('draft') ? 'pick' : (Q.get('job') ? 'history' : (Q.get('tab') || 'home')), state: null,
+  draft: Q.get('draft'), jobId: Q.get('job'), dialogs: null, q: '', sel: new Set(), groupEdit: null,
+  pick: null, jobs: null, job: null };
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const COLORS = ['#e17076', '#7bc862', '#65aadd', '#a695e7', '#ee7aae', '#6ec9cb', '#faa774'];
+const av = (name, id) => `<div class="av" style="background:${COLORS[Number(String(id).slice(-2)) % 7]}">${esc((name || '?').trim().slice(0, 1))}</div>`;
+const cleanName = n => String(n || '').replace(/\s*\(@[^)]*\)/, '');
+function toast(t) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.append(d); setTimeout(() => d.remove(), 2400); }
+async function api(op, body = {}) {
+  const headers = { 'Content-Type': 'application/json', 'X-TG-Init-Data': tg?.initData || '' };
+  if (BYPASS) headers['x-vercel-protection-bypass'] = BYPASS;
+  const r = await fetch(`/api/app?op=${op}`, { method: 'POST', headers, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+  if (!r.ok || j.error) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+}
+const haptic = () => tg?.HapticFeedback?.selectionChanged?.();
+function confirmBox(text) { return new Promise(res => tg?.showConfirm ? tg.showConfirm(text, res) : res(window.confirm(text))); }
+
+const TABS = [['home', '홈'], ['people', '명단'], ['add', '등록'], ['groups', '그룹'], ['history', '이력'], ['settings', '설정']];
+function renderTabs() {
+  if (S.tab === 'pick') { $('tabs').innerHTML = ''; return; }
+  $('tabs').innerHTML = TABS.map(([k, v]) => `<button class="${S.tab === k ? 'on' : ''}" data-tab="${k}">${v}</button>`).join('');
+  $('tabs').querySelectorAll('button').forEach(b => b.onclick = () => go(b.dataset.tab));
+}
+function bar(html) { $('bar').hidden = !html; $('bar').innerHTML = html || ''; }
+async function go(tab) { S.tab = tab; S.groupEdit = null; if (tab !== 'history') S.job = null; haptic(); await render(); window.scrollTo(0, 0); }
+async function load() { S.state = await api('state'); }
+
+async function render() {
+  renderTabs(); bar('');
+  try {
+    if (!S.state) await load();
+    const f = { home, people, add, groups, history, settings, pick }[S.tab] || home;
+    await f();
+  } catch (e) { $('main').innerHTML = `<div class="card"><b>열 수 없습니다</b><div class="hint">${esc(e.message)}</div></div>`; }
+}
+
+function home() {
+  const st = S.state, np = st.people.filter(p => p.route === 'personal').length;
+  $('title').textContent = '콜봇 관리자 홈';
+  $('main').innerHTML = `
+    ${st.preview ? '<div class="card" style="border:1px solid #f0c36d"><b>🧪 시험 모드(미리보기)</b><div class="hint">설정의 「시험 허용 대상」 외에는 실제로 보내지 않습니다.</div></div>' : ''}
+    <div class="tiles">
+      <button class="tile" id="t-write"><b>✍️</b>콜 작성 및 발송<div class="hint">봇 채팅에 보내기</div></button>
+      <button class="tile" data-go="people"><b>👥</b>매니저 명단 관리<div class="hint">${st.people.length}명 · 개인 ${np} · 봇 ${st.people.length - np}</div></button>
+      <button class="tile" data-go="history"><b>🗂</b>발송 이력<div class="hint">대상별 결과·회수</div></button>
+      <button class="tile" data-go="settings"><b>⚙️</b>설정<div class="hint">발송 간격·기록</div></button>
+    </div>
+    <div class="card" style="margin-top:10px"><div class="hint">콜 작성: 이 창을 닫고 콜봇 채팅에 텍스트·PDF·이미지를 보내면 발송 확인(전체/그룹/개별)이 뜹니다. 승인 전에는 보내지 않습니다.<br>정정: 원본 수정 또는 새 첨부로 답장 → 확인 버튼 · 회수: 원본에 /revoke 답장 또는 이력 화면.</div></div>`;
+  $('t-write').onclick = () => tg?.close ? tg.close() : toast('콜봇 채팅에 원본을 보내 주세요');
+  document.querySelectorAll('[data-go]').forEach(b => b.onclick = () => go(b.dataset.go));
+}
+
+function people() {
+  const st = S.state;
+  $('title').textContent = '매니저 명단';
+  const q = S.q.toLowerCase();
+  const list = st.people.filter(p => !q || (p.name || '').toLowerCase().includes(q));
+  const gname = id => st.groups.find(g => g.id === id)?.name;
+  $('main').innerHTML = `
+    <div class="card"><input type="search" id="q" placeholder="이름 검색" value="${esc(S.q)}"></div>
+    <div class="card"><div class="hint" style="margin-bottom:4px">사람마다 받는 경로는 하나입니다. 개인 채팅 = 위원님과의 기존 1:1 방(Forwarded from sh_call_bot), 봇 DM = 콜봇 채팅.</div>
+    ${list.map(p => `<div class="row">${av(p.name, p.id)}<div class="grow"><div class="name">${esc(cleanName(p.name))}</div>
+      <div class="chips"><button class="pill ${p.route === 'personal' ? 'p' : 'b'}" data-route="${p.id}">${p.route === 'personal' ? '개인 채팅' : '봇 DM'} ⇄</button>
+      ${p.sub ? '' : '<span class="pill mute">봇 미구독</span>'}${p.groups.map(g => `<span class="pill">${esc(gname(g))}</span>`).join('')}</div></div>
+      <button class="pill bad" data-del="${p.id}">삭제</button></div>`).join('') || '<div class="empty">등록된 매니저가 없습니다</div>'}</div>`;
+  $('q').oninput = e => { S.q = e.target.value; const pos = e.target.selectionStart; people(); $('q').focus(); $('q').setSelectionRange(pos, pos); };
+  document.querySelectorAll('[data-route]').forEach(b => b.onclick = async () => {
+    const p = st.people.find(x => x.id === b.dataset.route);
+    const to = p.route === 'personal' ? 'bot' : 'personal';
+    try { await api('route', { id: p.id, route: to }); await load(); people(); toast(to === 'personal' ? '개인 채팅으로 전환' : '봇 DM으로 전환'); }
+    catch (e) { toast(e.message); }
+  });
+  document.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    const p = st.people.find(x => x.id === b.dataset.del);
+    if (!await confirmBox(`${cleanName(p.name)} 님을 명단에서 삭제할까요? (봇 구독·개인 채팅·그룹 모두 해제)`)) return;
+    try { await api('remove', { id: p.id }); await load(); people(); toast('삭제했습니다'); } catch (e) { toast(e.message); }
+  });
+  bar(`<button class="btn" id="b-add">＋ 개인 대화에서 추가</button>`);
+  $('b-add').onclick = () => go('add');
+}
+
+async function add() {
+  $('title').textContent = '매니저 등록';
+  $('main').innerHTML = `<div class="card"><input type="search" id="dq" placeholder="이름 또는 @아이디 검색" value="${esc(S.q)}">
+    <div class="hint" style="margin-top:6px">위원님 계정의 기존 1:1 대화 상대(최근 대화 순)입니다. 콜 수신에 동의한 분만 체크하세요.</div></div>
+    <div class="card" id="dl"><div class="empty">대화 목록 불러오는 중…</div></div>`;
+  if (!S.dialogs) {
+    try { S.dialogs = (await api('dialogs')).dialogs; } catch (e) { $('dl').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  }
+  const draw = () => {
+    const q = S.q.toLowerCase().replace(/^@/, '');
+    const list = S.dialogs.filter(d => !q || d.name.toLowerCase().includes(q));
+    $('dl').innerHTML = list.map(d => `<label class="row">${av(d.name, d.id)}<div class="grow"><div class="name">${esc(d.name)}</div>
+      <div class="meta">${d.registered ? '이미 개인 채팅 등록' : d.sub ? '봇 구독자 → 개인 채팅으로 전환' : ''}</div></div>
+      <input type="checkbox" data-id="${d.id}" ${S.sel.has(d.id) || d.registered ? 'checked' : ''} ${d.registered ? 'disabled' : ''}></label>`).join('')
+      || '<div class="empty">일치하는 대화가 없습니다</div>';
+    $('dl').querySelectorAll('input[data-id]').forEach(c => c.onchange = () => { c.checked ? S.sel.add(c.dataset.id) : S.sel.delete(c.dataset.id); haptic(); foot(); });
+  };
+  const foot = () => {
+    bar(`<button class="btn" id="b-reg" ${S.sel.size ? '' : 'disabled'}>${S.sel.size}명 등록하기</button>`);
+    $('b-reg').onclick = async () => {
+      $('b-reg').disabled = true;
+      try { const r = await api('register', { ids: [...S.sel] }); toast(`${r.added}명 등록${r.missing ? ` · ${r.missing}명 실패` : ''}`);
+        S.sel.clear(); S.dialogs = null; await load(); go('people'); }
+      catch (e) { toast(e.message); $('b-reg').disabled = false; }
+    };
+  };
+  $('dq').oninput = e => { S.q = e.target.value; draw(); };
+  draw(); foot();
+}
+
+function groups() {
+  const st = S.state;
+  $('title').textContent = '그룹';
+  if (S.groupEdit) return groupEdit();
+  $('main').innerHTML = `<div class="card"><div class="hint">발송할 때 그룹을 고르면 해당 인원만 받습니다. 여러 그룹에 속한 분은 한 번만 받습니다.</div></div>
+    <div class="card">${st.groups.map(g => `<div class="row" data-g="${g.id}"><div class="grow"><div class="name">${esc(g.name)}</div>
+      <div class="meta">${g.members.filter(m => st.people.some(p => p.id === m)).length}명</div></div><span class="hint">›</span></div>`).join('') || '<div class="empty">그룹이 없습니다 (예: 건설 · 원전·유틸리티 · 기타)</div>'}</div>`;
+  document.querySelectorAll('[data-g]').forEach(r => r.onclick = () => { const g = st.groups.find(x => x.id === r.dataset.g); S.groupEdit = { id: g.id, name: g.name, members: new Set(g.members) }; groups(); });
+  bar(`<button class="btn" id="b-ng">＋ 새 그룹</button>`);
+  $('b-ng').onclick = () => { S.groupEdit = { id: null, name: '', members: new Set() }; groups(); };
+}
+function groupEdit() {
+  const st = S.state, g = S.groupEdit;
+  $('main').innerHTML = `<div class="card"><input type="text" id="gn" placeholder="그룹 이름" value="${esc(g.name)}" maxlength="30"></div>
+    <div class="card">${st.people.map(p => `<label class="row">${av(p.name, p.id)}<div class="grow"><div class="name">${esc(cleanName(p.name))}</div>
+      <div class="meta">${p.route === 'personal' ? '개인 채팅' : '봇 DM'}</div></div><input type="checkbox" data-m="${p.id}" ${g.members.has(p.id) ? 'checked' : ''}></label>`).join('') || '<div class="empty">명단이 비어 있습니다</div>'}</div>
+    ${g.id ? '<button class="btn danger" id="b-gd">그룹 삭제</button>' : ''}`;
+  $('gn').oninput = e => g.name = e.target.value;
+  document.querySelectorAll('[data-m]').forEach(c => c.onchange = () => { c.checked ? g.members.add(c.dataset.m) : g.members.delete(c.dataset.m); haptic(); foot(); });
+  if (g.id) $('b-gd').onclick = async () => { if (!await confirmBox(`「${g.name}」 그룹을 삭제할까요? (사람은 명단에 남습니다)`)) return;
+    await api('group_delete', { id: g.id }); await load(); S.groupEdit = null; groups(); };
+  const foot = () => { bar(`<button class="btn ghost" id="b-gc" style="flex:.5">취소</button><button class="btn" id="b-gs">저장 (${g.members.size}명)</button>`);
+    $('b-gc').onclick = () => { S.groupEdit = null; groups(); };
+    $('b-gs').onclick = async () => { try { await api('group_save', { id: g.id, name: g.name, members: [...g.members] }); await load(); S.groupEdit = null; groups(); toast('저장했습니다'); } catch (e) { toast(e.message); } }; };
+  foot();
+}
+
+const ST = { sent: ['성공', 'ok'], failed: ['실패', 'bad'], unknown: ['확인 필요', 'warn'], sending: ['확인 필요', 'warn'], skipped: ['제외', 'mute'], queued: ['대기', 'mute'] };
+const JS = { done: '완료', running: '진행 중', queued: '대기', halted: '중단', cancelled: '취소' };
+const KIND = { send: '발송', edit: '정정', replace: '첨부 교체', revoke: '회수' };
+const when = t => t ? new Date(t).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+async function history() {
+  $('title').textContent = '발송 이력';
+  if (S.jobId || S.job) return jobDetail();
+  $('main').innerHTML = '<div class="empty">불러오는 중…</div>';
+  S.jobs = (await api('jobs')).jobs;
+  $('main').innerHTML = `<div class="card">${S.jobs.map(j => `<div class="row" data-j="${j.id}"><div class="grow">
+    <div class="name">${KIND[j.kind]} · ${esc(j.preview || '(첨부)')}</div>
+    <div class="meta">${when(j.created_at)} · ${esc(j.scope || '')} · ${j.total}명 · 성공 ${j.sent}${j.failed ? ` · 실패 ${j.failed}` : ''}${j.unknown ? ` · 확인 필요 ${j.unknown}` : ''}${j.queued ? ` · 대기 ${j.queued}` : ''}</div></div>
+    <span class="pill ${j.status === 'done' ? 'ok' : j.status === 'halted' ? 'bad' : 'warn'}">${JS[j.status] || j.status}</span></div>`).join('') || '<div class="empty">이력이 없습니다</div>'}</div>`;
+  document.querySelectorAll('[data-j]').forEach(r => r.onclick = () => { S.jobId = r.dataset.j; history(); });
+}
+async function jobDetail() {
+  const j = S.job = (await api('job', { id: S.jobId || S.job.id })).job;
+  S.jobId = null;
+  if (!j) { $('main').innerHTML = '<div class="empty">작업을 찾지 못했습니다</div>'; return; }
+  const items = j.items.filter(i => i.route !== 'log');
+  const log = j.items.find(i => i.route === 'log');
+  $('main').innerHTML = `<div class="card"><b>${KIND[j.kind]} · ${JS[j.status] || j.status}</b><div class="meta">${when(j.created_at)} · ${esc(j.scope || '')}</div>
+    ${j.preview ? `<div class="preview" style="margin-top:8px">${esc(j.preview)}</div>` : ''}
+    <div class="stat" style="margin-top:10px"><div><b>${j.sent}</b>성공</div><div><b>${j.failed}</b>실패</div><div><b>${j.unknown}</b>확인 필요</div><div><b>${j.queued}</b>대기</div></div>
+    <div class="meta" style="margin-top:6px">대상 ${j.total}명 (개인 채팅 ${j.personal} · 봇 DM ${j.bot})${j.skipped ? ` · 제외 ${j.skipped}` : ''}${log ? ` · 저장한 메시지 기록 ${ST[log.status]?.[0] || log.status}` : ''}</div>
+    ${j.halt_reason ? `<div class="meta" style="color:var(--bad)">중단 사유: ${esc(j.halt_reason)}</div>` : ''}</div>
+    <div class="card">${items.map(i => `<div class="row">${av(i.name, i.id)}<div class="grow"><div class="name">${esc(cleanName(i.name))}</div>
+      <div class="meta">${i.route === 'personal' ? '개인 채팅' : '봇 DM'}${i.error ? ` · ${esc(i.error)}` : ''}</div></div>
+      <span class="pill ${ST[i.status]?.[1] || ''}">${ST[i.status]?.[0] || i.status}</span></div>`).join('')}</div>
+    <div class="hint" style="padding:0 4px 8px">「확인 필요」는 전송 결과가 불분명한 건으로, 중복을 막기 위해 다시 보내지 않습니다. 수신 여부를 직접 확인해 주세요.</div>`;
+  const btns = [`<button class="btn ghost" id="b-back" style="flex:.5">목록</button>`];
+  if (j.status === 'halted' && j.queued) btns.push(`<button class="btn" id="b-res">남은 ${j.queued}명 이어서 발송</button>`);
+  if (j.kind === 'send' && (j.status === 'done' || j.status === 'halted')) btns.push(`<button class="btn danger" id="b-rev">회수</button>`);
+  if (j.status === 'running' || j.status === 'queued') btns.push(`<button class="btn ghost" id="b-ref">새로고침</button>`);
+  bar(btns.join(''));
+  $('b-back').onclick = () => { S.job = null; history(); };
+  if ($('b-res')) $('b-res').onclick = async () => { if (!await confirmBox(`대기 중인 ${j.queued}명에게 이어서 보낼까요? (이미 받은 분·확인 필요 건은 다시 보내지 않습니다)`)) return;
+    try { await api('job_resume', { id: j.id }); toast('이어서 발송을 시작했습니다'); setTimeout(jobDetail, 1500); } catch (e) { toast(e.message); } };
+  if ($('b-rev')) $('b-rev').onclick = async () => { if (!await confirmBox('받은 분들의 메시지를 모두 회수(삭제)할까요?\n봇 DM·개인 채팅 모두 삭제되며 되돌릴 수 없습니다.')) return;
+    try { const r = await api('job_revoke', { id: j.id }); S.jobId = r.id; toast('회수를 시작했습니다'); setTimeout(jobDetail, 1500); } catch (e) { toast(e.message); } };
+  if ($('b-ref')) $('b-ref').onclick = () => jobDetail();
+}
+
+function settings() {
+  const st = S.state, s = st.settings;
+  $('title').textContent = '설정';
+  const allow = new Set(st.preview_allow);
+  $('main').innerHTML = `<div class="card"><b>발송 간격</b><div class="hint">한 명씩 순서대로 보내며 사이에 쉬는 시간입니다. 길수록 안전하지만 느립니다. (안전을 보장하는 값은 아닙니다)</div>
+    <div class="seg" style="margin-top:8px">${[1000, 1500, 2000, 3000].map(v => `<button data-iv="${v}" class="${s.interval_ms === v ? 'on' : ''}">${v / 1000}초</button>`).join('')}</div>
+    <div class="hint" style="margin-top:6px">40명 기준 약 ${Math.round(40 * (s.interval_ms / 1000 + 0.8) / 60 * 10) / 10}분</div></div>
+    <div class="card"><label class="row" style="padding:0"><div class="grow"><b>저장한 메시지에 발송 기록</b><div class="hint">원본 + 요약(날짜·범위·대상·경로별 인원·성공/실패)</div></div>
+      <input type="checkbox" id="lg" ${s.log ? 'checked' : ''}></label></div>
+    ${st.preview ? `<div class="card" style="border:1px solid #f0c36d"><b>🧪 시험 허용 대상 (미리보기 전용)</b><div class="hint">여기 체크한 분만 실제로 받습니다. 나머지는 「제외」로 기록만 됩니다.</div>
+      ${st.people.map(p => `<label class="row">${av(p.name, p.id)}<div class="grow"><div class="name">${esc(cleanName(p.name))}</div><div class="meta">${p.route === 'personal' ? '개인 채팅' : '봇 DM'}</div></div>
+      <input type="checkbox" data-al="${p.id}" ${allow.has(p.id) ? 'checked' : ''}></label>`).join('')}</div>` : ''}`;
+  document.querySelectorAll('[data-iv]').forEach(b => b.onclick = async () => { await api('settings_set', { interval_ms: Number(b.dataset.iv) }); await load(); settings(); toast('저장했습니다'); });
+  $('lg').onchange = async e => { await api('settings_set', { log: e.target.checked }); await load(); toast('저장했습니다'); };
+  document.querySelectorAll('[data-al]').forEach(c => c.onchange = async () => {
+    c.checked ? allow.add(c.dataset.al) : allow.delete(c.dataset.al);
+    try { await api('settings_set', { preview_allow: [...allow] }); await load(); toast(`시험 허용 ${allow.size}명`); } catch (e) { toast(e.message); }
+  });
+}
+
+async function pick() {
+  $('title').textContent = '발송 대상 선택';
+  $('subtitle').textContent = '선택 후 콜봇 채팅에서 「발송 승인」을 눌러야 보내집니다';
+  const st = S.state;
+  if (!S.pick) {
+    const d = await api('draft_get', { draft: S.draft });
+    if (d.status !== 'pending') { $('main').innerHTML = '<div class="empty">이미 발송했거나 취소된 콜입니다</div>'; return; }
+    S.pick = { scope: d.scope, groups: new Set(d.group_ids), people: new Set(d.person_ids), preview: d.preview, kind: d.content_kind, q: '' };
+    if (S.pick.scope === 'all') S.pick.scope = 'people';
+  }
+  const P = S.pick;
+  const draw = async () => {
+    const q = P.q.toLowerCase();
+    $('main').innerHTML = `<div class="card"><div class="hint">원본</div><div class="preview">${esc(P.preview || (P.kind !== 'text' ? `(${P.kind} 첨부)` : ''))}</div></div>
+      <div class="card"><div class="seg">${[['all', '전체'], ['groups', '그룹별'], ['people', '개별']].map(([k, v]) => `<button data-sc="${k}" class="${P.scope === k ? 'on' : ''}">${v}</button>`).join('')}</div></div>
+      ${P.scope === 'groups' ? `<div class="card">${st.groups.map(g => `<label class="row"><div class="grow"><div class="name">${esc(g.name)}</div><div class="meta">${g.members.filter(m => st.people.some(p => p.id === m)).length}명</div></div>
+        <input type="checkbox" data-pg="${g.id}" ${P.groups.has(g.id) ? 'checked' : ''}></label>`).join('') || '<div class="empty">그룹이 없습니다. 「그룹」 탭에서 만들 수 있습니다.</div>'}</div>` : ''}
+      ${P.scope === 'people' ? `<div class="card"><input type="search" id="pq" placeholder="이름 검색" value="${esc(P.q)}"></div><div class="card">${st.people.filter(p => !q || (p.name || '').toLowerCase().includes(q)).map(p => `<label class="row">${av(p.name, p.id)}<div class="grow"><div class="name">${esc(cleanName(p.name))}</div>
+        <div class="meta">${p.route === 'personal' ? '개인 채팅' : '봇 DM'}</div></div><input type="checkbox" data-pp="${p.id}" ${P.people.has(p.id) ? 'checked' : ''}></label>`).join('')}</div>` : ''}
+      ${P.scope === 'all' ? `<div class="card"><div class="hint">등록된 전원(${st.people.length}명)에게 보냅니다.</div></div>` : ''}`;
+    document.querySelectorAll('[data-sc]').forEach(b => b.onclick = () => { P.scope = b.dataset.sc; haptic(); draw(); });
+    document.querySelectorAll('[data-pg]').forEach(c => c.onchange = () => { c.checked ? P.groups.add(c.dataset.pg) : P.groups.delete(c.dataset.pg); haptic(); count(); });
+    document.querySelectorAll('[data-pp]').forEach(c => c.onchange = () => { c.checked ? P.people.add(c.dataset.pp) : P.people.delete(c.dataset.pp); haptic(); count(); });
+    if ($('pq')) $('pq').oninput = e => { P.q = e.target.value; const pos = e.target.selectionStart; draw().then(() => { $('pq').focus(); $('pq').setSelectionRange(pos, pos); }); };
+    await count();
+  };
+  const body = () => ({ draft: S.draft, scope: P.scope, group_ids: [...P.groups], person_ids: [...P.people] });
+  const count = async () => {
+    const r = await api('scope_count', body());
+    bar(`<button class="btn" id="b-pk" ${r.total ? '' : 'disabled'}>이 대상으로 확정 · ${r.total}명 (개인 ${r.personal} · 봇 ${r.bot})</button>`);
+    $('b-pk').onclick = async () => {
+      $('b-pk').disabled = true;
+      try { await api('draft_scope', body()); toast('콜봇 채팅에서 「발송 승인」을 눌러 주세요'); setTimeout(() => tg?.close?.(), 900); }
+      catch (e) { toast(e.message); $('b-pk').disabled = false; }
+    };
+  };
+  await draw();
+}
+
+render();
+</script>
+</body>
+</html>
