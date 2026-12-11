@@ -55,6 +55,17 @@ export function createHandler(sql, tg, env, personalFactory = null) {
       return [{ user_id: 0, self: true, name: '저장한 메시지(격리 테스트)' }];
     return sql`SELECT user_id, access_hash, name FROM callbot_personal_targets ORDER BY added_at, user_id`;
   }
+  // Unified list: bot subscribers in /list order, then personal-only targets.
+  // route = 'personal' when the person is a registered personal-chat target.
+  async function unifiedList() {
+    const subs = await sql`SELECT chat_id, name, added_at FROM recipients ORDER BY added_at`;
+    const targets = personalOn() ? await sql`SELECT user_id, access_hash, name FROM callbot_personal_targets ORDER BY added_at, user_id` : [];
+    const tset = new Set(targets.map(t => String(t.user_id)));
+    const list = subs.map(r => ({ id: String(r.chat_id), name: r.name, route: tset.has(String(r.chat_id)) ? 'personal' : 'bot', sub: true }));
+    for (const t of targets) if (!list.some(x => x.id === String(t.user_id)))
+      list.push({ id: String(t.user_id), name: t.name, route: 'personal', sub: false });
+    return list;
+  }
   const pcount = rows => `성공 ${rows.filter(x => x.status === 'sent').length}명 · 실패 ${rows.filter(x => x.status === 'failed').length}명 · 확인 필요 ${rows.filter(x => x.status === 'sending').length}명`;
 
   // Saved Messages log (user_id -1): a copy of every sent call + a one-line summary.
@@ -164,6 +175,13 @@ export function createHandler(sql, tg, env, personalFactory = null) {
     const recipients = isolated
       ? [{ chat_id: env.ISOLATED_TEST_CHAT_ID }]
       : await sql`SELECT chat_id FROM recipients`;
+    // Merged list: people registered for personal chat get the call there instead of a bot DM.
+    if (personalOn() && !isolated && job.source_kind === 'admin') {
+      const ptargets = await sql`SELECT user_id FROM callbot_personal_targets`;
+      const pset = new Set(ptargets.map(t => String(t.user_id)));
+      for (let i = recipients.length - 1; i >= 0; i--)
+        if (pset.has(String(recipients[i].chat_id)) && !isAdmin(recipients[i].chat_id)) recipients.splice(i, 1);
+    }
     // Personal forwarding needs the bot's copy in the admin's own chat as the forward source.
     if (personalOn() && job.source_kind === 'admin' &&
         !recipients.some(r => isAdmin(r.chat_id))) recipients.push({ chat_id: env.ADMIN_CHAT_ID });
@@ -282,8 +300,8 @@ export function createHandler(sql, tg, env, personalFactory = null) {
             VALUES (${found.user_id}, ${found.access_hash}, ${found.name})
             ON CONFLICT (user_id) DO UPDATE SET access_hash = ${found.access_hash}, name = ${found.name}`;
           const dup = await sql`SELECT chat_id FROM recipients WHERE chat_id = ${found.user_id}`;
-          await send(chatId, `개인 채팅 대상 추가: ${found.name}` +
-            (dup.length ? '\n※ 이 분은 봇 구독자이기도 해서 봇 DM과 개인 채팅으로 두 번 받게 됩니다.' : ''));
+          await send(chatId, `개인 채팅으로 전환: ${found.name}` +
+            (dup.length ? '\n이제 봇 DM 대신 위원님과의 1:1 채팅으로 받습니다.' : '\n(봇 구독자가 아닌 분 · 개인 채팅으로만 받습니다)'));
           return res.status(200).send('ok');
         }
         const match = /^(send|cancel):(\d+)$/.exec(cb.data || '');
@@ -372,14 +390,20 @@ export function createHandler(sql, tg, env, personalFactory = null) {
         return res.status(200).send('ok');
       }
       if (/^\/list(?:\s|$)/.test(value)) {
-        const rows = await sql`SELECT chat_id, name, added_at FROM recipients ORDER BY added_at`;
-        let text = rows.length
-          ? `수신자 ${rows.length}명\n${rows.map((r, i) => `${i + 1}. ${r.name || '(이름없음)'} — ${r.chat_id}`).join('\n')}`
-          : '등록된 수신자가 없습니다.';
+        let text;
         if (personalOn()) {
-          const targets = await personalTargets();
-          text += `\n\n개인 채팅 대상 ${targets.length}명\n` +
-            (targets.map((t, i) => `${i + 1}. ${t.name || '(이름없음)'}`).join('\n') || '(없음) /padd 이름 으로 추가');
+          const list = await unifiedList();
+          const nb = list.filter(x => x.route === 'bot').length, np = list.length - nb;
+          text = list.length
+            ? `수신자 ${list.length}명 (봇 DM ${nb} · 개인 채팅 ${np})\n` + list.map((x, i) =>
+                `${i + 1}. ${x.name || '(이름없음)'} — ${x.route === 'personal' ? '개인 채팅' : '봇 DM'}${x.sub ? '' : ' (봇 미구독)'} — ${x.id}`).join('\n') +
+              '\n\n/padd 번호 → 개인 채팅으로 전환 · /premove 번호 → 봇 DM으로 되돌림'
+            : '등록된 수신자가 없습니다.';
+        } else {
+          const rows = await sql`SELECT chat_id, name, added_at FROM recipients ORDER BY added_at`;
+          text = rows.length
+            ? `수신자 ${rows.length}명\n${rows.map((r, i) => `${i + 1}. ${r.name || '(이름없음)'} — ${r.chat_id}`).join('\n')}`
+            : '등록된 수신자가 없습니다.';
         }
         await send(chatId, text);
         return res.status(200).send('ok');
@@ -387,6 +411,18 @@ export function createHandler(sql, tg, env, personalFactory = null) {
       if (personalOn() && /^\/padd(?:\s|$)/.test(value)) {
         const query = value.replace(/^\/padd\s*/, '').trim();
         if (!query) { await send(chatId, '사용법: /padd 이름 또는 @아이디 (기존 1:1 채팅이 있는 분만 검색됩니다)'); return res.status(200).send('ok'); }
+        if (/^\d{1,3}$/.test(query)) {
+          const list = await unifiedList(), item = list[Number(query) - 1];
+          if (!item) { await send(chatId, `/list 에 ${query}번이 없습니다.`); return res.status(200).send('ok'); }
+          if (isAdmin(item.id)) { await send(chatId, '본인 계정은 개인 채팅으로 전환할 수 없습니다.'); return res.status(200).send('ok'); }
+          const hit = (await (await pf()).search(item.id)).find(x => x.user_id === item.id);
+          if (!hit) { await send(chatId, `${item.name || item.id} 님과의 1:1 채팅을 찾지 못했습니다. 위원님 계정으로 먼저 대화를 한 번 나눈 뒤 다시 시도해 주세요.`); return res.status(200).send('ok'); }
+          await sql`INSERT INTO callbot_personal_targets (user_id, access_hash, name)
+            VALUES (${hit.user_id}, ${hit.access_hash}, ${hit.name})
+            ON CONFLICT (user_id) DO UPDATE SET access_hash = ${hit.access_hash}, name = ${hit.name}`;
+          await send(chatId, `${query}. ${hit.name} → 개인 채팅으로 전환했습니다. 이제 봇 DM 대신 1:1 채팅으로 받습니다.`);
+          return res.status(200).send('ok');
+        }
         const found = (await (await pf()).search(query)).slice(0, 8);
         await send(chatId, found.length ? `「${query}」 검색 결과 ${found.length}건 — 추가할 분을 누르세요` : `「${query}」와 일치하는 개인 채팅이 없습니다.`,
           found.length ? { reply_markup: { inline_keyboard: found.map(f => [{ text: `추가: ${f.name}`.slice(0, 60), callback_data: `padd:${f.user_id}` }]) } } : {});
@@ -394,11 +430,11 @@ export function createHandler(sql, tg, env, personalFactory = null) {
       }
       if (personalOn() && /^\/premove(?:\s|$)/.test(value)) {
         const n = Number(value.split(/\s+/)[1]);
-        const rows = await sql`SELECT user_id, access_hash, name FROM callbot_personal_targets ORDER BY added_at, user_id`;
-        if (!n || n < 1 || n > rows.length) await send(chatId, '사용법: /premove 번호 (/list 의 개인 채팅 대상 번호)');
+        const list = await unifiedList(), item = list[n - 1];
+        if (!n || !item || item.route !== 'personal') await send(chatId, '사용법: /premove 번호 (/list 에서 「개인 채팅」인 번호)');
         else {
-          await sql`DELETE FROM callbot_personal_targets WHERE user_id = ${rows[n - 1].user_id}`;
-          await send(chatId, `개인 채팅 대상 삭제: ${rows[n - 1].name}`);
+          await sql`DELETE FROM callbot_personal_targets WHERE user_id = ${item.id}`;
+          await send(chatId, `${n}. ${item.name} → ${item.sub ? '봇 DM으로 되돌렸습니다.' : '수신 목록에서 제외했습니다 (봇 미구독).'}`);
         }
         return res.status(200).send('ok');
       }
@@ -423,7 +459,7 @@ export function createHandler(sql, tg, env, personalFactory = null) {
       }
       if (value.startsWith('/')) {
         await send(chatId, '명령어: /list · /remove chat_id · /revoke (원본에 답장). 원본을 수정하면 수신자 메시지도 수정됩니다. 첨부 교체는 원본에 새 첨부로 답장하세요.' +
-          (personalOn() ? '\n개인 채팅: /padd 이름 · /premove 번호. 원본 수정 시 개인 채팅은 이전 메시지 회수 후 재전달됩니다.' : ''));
+          (personalOn() ? '\n개인 채팅: /padd 번호(또는 이름) · /premove 번호. 원본 수정 시 개인 채팅은 이전 메시지 회수 후 재전달됩니다.' : ''));
         return res.status(200).send('ok');
       }
       if (!value && !media(msg)) return res.status(200).send('ignored');
@@ -433,8 +469,13 @@ export function createHandler(sql, tg, env, personalFactory = null) {
       if (!draft.length) return res.status(200).send('duplicate');
       const isolated = env.ISOLATED_TEST_CHAT_ID && isAdmin(env.ISOLATED_TEST_CHAT_ID);
       const recipients = isolated ? [{ chat_id: env.ISOLATED_TEST_CHAT_ID }] : await sql`SELECT chat_id FROM recipients`;
-      const ptext = personalOn() ? ` + 개인 채팅 ${(await personalTargets()).length}명` : '';
-      await send(chatId, `${isolated ? '격리 테스트: 본인 계정' : `수신자 ${recipients.length}명`}${ptext}에게 전체 발송하시겠습니까?`, {
+      let head;
+      if (personalOn() && !isolated) {
+        const list = await unifiedList(); const nb = list.filter(x => x.route === 'bot').length;
+        head = `수신자 ${list.length}명 (봇 DM ${nb} · 개인 채팅 ${list.length - nb})`;
+      } else if (personalOn()) head = `격리 테스트: 본인 계정 + 개인 채팅 ${(await personalTargets()).length}명`;
+      else head = isolated ? '격리 테스트: 본인 계정' : `수신자 ${recipients.length}명`;
+      await send(chatId, `${head}에게 전체 발송하시겠습니까?`, {
         reply_to_message_id: msg.message_id,
         reply_markup: { inline_keyboard: [[
           { text: '전체 발송', callback_data: `send:${draft[0].id}` },

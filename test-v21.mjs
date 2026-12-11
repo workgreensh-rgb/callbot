@@ -12,7 +12,7 @@ const { createHandler } = await import('data:text/javascript,' + encodeURICompon
 function world({ isolated = false, ambiguous = false, failTarget = null } = {}) {
   const st = {
     drafts: [], campaigns: [], deliveries: [], ptargets: [], pdel: [], calls: [], pf: [],
-    recipients: [{ chat_id: 20 }, { chat_id: 21 }], opened: 0, closed: 0,
+    recipients: [{ chat_id: 10, name: '관리자' }, { chat_id: 20, name: '구독A' }, { chat_id: 21, name: '박매니저' }], opened: 0, closed: 0,
   };
   const norm = parts => parts.join('?').replace(/\s+/g, ' ').trim();
   async function sql(parts, ...v) {
@@ -52,6 +52,7 @@ function world({ isolated = false, ambiguous = false, failTarget = null } = {}) 
     if (q.startsWith('SELECT chat_id FROM recipients')) return st.recipients;
     if (q.startsWith('SELECT chat_id, name, added_at FROM recipients')) return st.recipients;
     if (q.startsWith('SELECT user_id, access_hash, name FROM callbot_personal_targets')) return st.ptargets;
+    if (q.startsWith('SELECT user_id FROM callbot_personal_targets')) return st.ptargets;
     if (q.startsWith('INSERT INTO callbot_personal_targets')) {
       const ex = st.ptargets.find(x => x.user_id === v[0]);
       if (ex) Object.assign(ex, { access_hash: v[3], name: v[4] });
@@ -59,7 +60,7 @@ function world({ isolated = false, ambiguous = false, failTarget = null } = {}) 
       return [];
     }
     if (q.startsWith('DELETE FROM callbot_personal_targets')) {
-      st.ptargets = st.ptargets.filter(x => x.user_id !== v[0]); return [];
+      st.ptargets = st.ptargets.filter(x => String(x.user_id) !== String(v[0])); return [];
     }
     if (q.startsWith('INSERT INTO callbot_personal_deliveries')) {
       if (st.pdel.some(x => x.campaign_id === v[0] && x.target_user_id === v[1])) return [];
@@ -125,13 +126,20 @@ const click = (data) => ({ callback_query: { id: 'c', from: admin, data, message
   const kb = w.st.calls.at(-1).payload.reply_markup.inline_keyboard;
   assert.equal(kb.length, 2);
   await w.post(click('padd:301'));
-  assert.match(w.lastText(), /개인 채팅 대상 추가: 김매니저/);
-  await w.post(click('padd:21'));
-  assert.match(w.lastText(), /두 번 받게 됩니다/);           // 21 is also a bot subscriber
+  assert.match(w.lastText(), /개인 채팅으로 전환: 김매니저.*\n.*봇 구독자가 아닌 분/);
+  await w.post(msg(4, '/padd 3'));                            // /list #3 = 박매니저 (subscriber 21)
+  assert.match(w.lastText(), /3\. 박매니저 → 개인 채팅으로 전환/);
+  await w.post(msg(5, '/padd 1'));
+  assert.match(w.lastText(), /본인 계정은/);
   await w.post(msg(2, '/list'));
-  assert.match(w.lastText(), /개인 채팅 대상 2명/);
-  await w.post(msg(3, '/premove 2'));
-  assert.match(w.lastText(), /삭제: 박매니저/);
+  const list = w.lastText();
+  assert.match(list, /수신자 4명 \(봇 DM 2 · 개인 채팅 2\)/);
+  assert.match(list, /1\. 관리자 — 봇 DM/); assert.match(list, /3\. 박매니저 — 개인 채팅 — 21/);
+  assert.match(list, /4\. 김매니저 \(@kim\) — 개인 채팅 \(봇 미구독\)/);
+  await w.post(msg(3, '/premove 3'));
+  assert.match(w.lastText(), /3\. 박매니저 → 봇 DM으로 되돌렸습니다/);
+  await w.post(msg(6, '/premove 2'));
+  assert.match(w.lastText(), /사용법/, 'cannot premove a bot-DM row');
   assert.equal(w.st.ptargets.length, 1);
   assert.equal(w.st.opened, w.st.closed, 'MTProto client closed after each request');
 }
@@ -139,17 +147,17 @@ const click = (data) => ({ callback_query: { id: 'c', from: admin, data, message
 // 2. send: prompt count, bot delivery + admin copy, personal forward, idempotent click
 {
   const w = world();
-  w.st.ptargets.push({ user_id: '301', access_hash: 'h301', name: '김' }, { user_id: '302', access_hash: 'h302', name: '이' });
+  w.st.ptargets.push({ user_id: '21', access_hash: 'h21', name: '김' }, { user_id: '302', access_hash: 'h302', name: '이' });
   await w.post(msg(5, '삼성E&A 비중확대 [TEST]'));
-  assert.match(w.lastText(), /수신자 2명 \+ 개인 채팅 2명에게 전체 발송/);
+  assert.match(w.lastText(), /수신자 4명 \(봇 DM 2 · 개인 채팅 2\)에게 전체 발송/);
   await w.post(click('send:1'));
   const copies = w.st.calls.filter(c => c.method === 'copyMessage').map(c => c.payload.chat_id);
-  assert.deepEqual(copies.sort(), [20, 21, '10'].sort(), 'admin copy added as forward source');
-  assert.deepEqual(w.st.pf.filter(x => x[0] === 'fwd').map(x => x[2]), ['301', '302', 'self'], 'two people + Saved Messages log copy');
+  assert.deepEqual(copies.sort(), [10, 20].sort(), 'subscriber 21 skipped in bot DM (gets personal chat); admin copy kept');
+  assert.deepEqual(w.st.pf.filter(x => x[0] === 'fwd').map(x => x[2]), ['21', '302', 'self'], 'two people + Saved Messages log copy');
   const log = w.st.pf.find(x => x[0] === 'log')[1];
-  assert.match(log, /📤 발송 기록 .* KST\n봇 구독: 성공 3명.*\n개인 채팅: 성공 2명 · 실패 0명 · 확인 필요 0명 \(김, 이\)/);
+  assert.match(log, /📤 발송 기록 .* KST\n봇 구독: 성공 2명.*\n개인 채팅: 성공 2명 · 실패 0명 · 확인 필요 0명 \(김, 이\)/);
   assert.ok(w.st.pf.every(x => x[0] !== 'fwd' || x[3] === 4242));
-  assert.match(w.lastText(), /전체 발송 결과: 성공 3명.*\n개인 채팅: 성공 2명 · 실패 0명/);
+  assert.match(w.lastText(), /전체 발송 결과: 성공 2명.*\n개인 채팅: 성공 2명 · 실패 0명/);
   const before = w.st.pf.length;
   await w.post(click('send:1'));                                  // double click
   assert.equal(w.st.pf.length, before, 'no duplicate forward');
@@ -158,7 +166,7 @@ const click = (data) => ({ callback_query: { id: 'c', from: admin, data, message
   await w.post({ edited_message: { message_id: 5, chat, from: admin, text: '삼성E&A 비중확대 [TEST 수정]' } });
   const tail = w.st.pf.slice(before);
   assert.deepEqual(tail.map(x => x[0]), ['del', 'fwd', 'del', 'fwd', 'del', 'fwd', 'log']);
-  assert.match(w.lastText(), /수정: 성공 3명.*\n개인 채팅 회수 후 재전달: 성공 2명/);
+  assert.match(w.lastText(), /수정: 성공 2명.*\n개인 채팅 회수 후 재전달: 성공 2명/);
   assert.ok(w.st.pdel.every(x => x.forwarded_message_id >= 9003), 'new forward ids stored');
 
   // 4. revoke -> delete only
@@ -272,4 +280,4 @@ const click = (data) => ({ callback_query: { id: 'c', from: admin, data, message
   assert.ok(!calls.some(c => c[0] === 'setWebhook'), 'not active in production');
 }
 
-console.log('PASS v2.1: 저장한 메시지 발송 기록(원본+요약, 정정·회수 반영), /restore(미리보기·관리자 전용), 1인 실전 시험 모드(봇=본인만, 개인=등록 대상), 웹훅 관리(미리보기 전용·고정 대상), 대상 추가/중복 경고/삭제, 발송 확인 인원, 관리자 원본 사본, 개인 포워딩, 중복 클릭 차단, 수정→회수 후 재전달, 회수, 원본 불명확 시 미발송, 부분 실패, 격리 모드(본인 저장함만), 연결 종료');
+console.log('PASS v2.1: 목록 통합(/list 경로 표시·/padd 번호·/premove 번호·개인 채팅 대상은 봇 DM 생략), 저장한 메시지 발송 기록(원본+요약, 정정·회수 반영), /restore(미리보기·관리자 전용), 1인 실전 시험 모드(봇=본인만, 개인=등록 대상), 웹훅 관리(미리보기 전용·고정 대상), 대상 추가/중복 경고/삭제, 발송 확인 인원, 관리자 원본 사본, 개인 포워딩, 중복 클릭 차단, 수정→회수 후 재전달, 회수, 원본 불명확 시 미발송, 부분 실패, 격리 모드(본인 저장함만), 연결 종료');
