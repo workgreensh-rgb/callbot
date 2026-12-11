@@ -48,6 +48,14 @@ function world({ isolated = false, ambiguous = false, failTarget = null } = {}) 
     if (q.startsWith('SELECT chat_id, recipient_message_id FROM callbot_deliveries'))
       return st.deliveries.filter(x => x.campaign_id === v[0] && x.status === 'sent');
     if (q.startsWith('SELECT status FROM callbot_deliveries')) return st.deliveries.filter(x => x.campaign_id === v[0]);
+    if (q.startsWith('DELETE FROM recipients')) {
+      const had = st.recipients.filter(x => String(x.chat_id) === String(v[0]));
+      st.recipients = st.recipients.filter(x => String(x.chat_id) !== String(v[0])); return had;
+    }
+    if (q.startsWith('INSERT INTO recipients')) {
+      if (!st.recipients.some(x => String(x.chat_id) === String(v[0]))) st.recipients.push({ chat_id: v[0], name: v[1] });
+      return [];
+    }
     if (q.startsWith('SELECT chat_id FROM recipients WHERE')) return st.recipients.filter(x => String(x.chat_id) === String(v[0]));
     if (q.startsWith('SELECT chat_id FROM recipients')) return st.recipients;
     if (q.startsWith('SELECT chat_id, name, added_at FROM recipients')) return st.recipients;
@@ -60,7 +68,8 @@ function world({ isolated = false, ambiguous = false, failTarget = null } = {}) 
       return [];
     }
     if (q.startsWith('DELETE FROM callbot_personal_targets')) {
-      st.ptargets = st.ptargets.filter(x => String(x.user_id) !== String(v[0])); return [];
+      const had = st.ptargets.filter(x => String(x.user_id) === String(v[0]));
+      st.ptargets = st.ptargets.filter(x => String(x.user_id) !== String(v[0])); return had.map(x => ({ user_id: x.user_id }));
     }
     if (q.startsWith('INSERT INTO callbot_personal_deliveries')) {
       if (st.pdel.some(x => x.campaign_id === v[0] && x.target_user_id === v[1])) return [];
@@ -84,6 +93,7 @@ function world({ isolated = false, ambiguous = false, failTarget = null } = {}) 
   async function tg(method, payload) {
     st.calls.push({ method, payload });
     if (method === 'getMe') return { ok: true, result: { username: 'sh_call_bot' } };
+    if (method === 'getChat') return { ok: true, result: { type: 'private', first_name: '박매니저' } };
     return { ok: true, result: { message_id: 500 + st.calls.length } };
   }
   let fwdSeq = 9000;
@@ -280,4 +290,20 @@ const click = (data) => ({ callback_query: { id: 'c', from: admin, data, message
   assert.ok(!calls.some(c => c[0] === 'setWebhook'), 'not active in production');
 }
 
-console.log('PASS v2.1: 목록 통합(/list 경로 표시·/padd 번호·/premove 번호·개인 채팅 대상은 봇 DM 생략), 저장한 메시지 발송 기록(원본+요약, 정정·회수 반영), /restore(미리보기·관리자 전용), 1인 실전 시험 모드(봇=본인만, 개인=등록 대상), 웹훅 관리(미리보기 전용·고정 대상), 대상 추가/중복 경고/삭제, 발송 확인 인원, 관리자 원본 사본, 개인 포워딩, 중복 클릭 차단, 수정→회수 후 재전달, 회수, 원본 불명확 시 미발송, 부분 실패, 격리 모드(본인 저장함만), 연결 종료');
+// 11. /remove by list number clears both routes; /add puts a past subscriber back
+{
+  const w = world();
+  w.st.ptargets.push({ user_id: '21', access_hash: 'h', name: '박' });
+  await w.post(msg(7, '/remove 3'));
+  assert.match(w.lastText(), /삭제 완료: 박매니저 \(21\) \(개인 채팅 등록도 해제\)\n다시 넣기: \/add 21/);
+  assert.ok(!w.st.recipients.some(r => r.chat_id == 21) && !w.st.ptargets.length);
+  await w.post(msg(8, '/remove 1'));
+  assert.match(w.lastText(), /본인 계정은 삭제할 수 없습니다/);
+  await w.post(msg(9, '/add 98765432'));
+  assert.match(w.lastText(), /봇 DM 명단에 추가: 박매니저 — 98765432/);
+  assert.ok(w.st.recipients.some(r => String(r.chat_id) === '98765432'));
+  await w.post(msg(10, '/add 12'));
+  assert.match(w.lastText(), /사용법: \/add/);
+}
+
+console.log('PASS v2.1: /remove 번호(양쪽 해제)·/add, 목록 통합(/list 경로 표시·/padd 번호·/premove 번호·개인 채팅 대상은 봇 DM 생략), 저장한 메시지 발송 기록(원본+요약, 정정·회수 반영), /restore(미리보기·관리자 전용), 1인 실전 시험 모드(봇=본인만, 개인=등록 대상), 웹훅 관리(미리보기 전용·고정 대상), 대상 추가/중복 경고/삭제, 발송 확인 인원, 관리자 원본 사본, 개인 포워딩, 중복 클릭 차단, 수정→회수 후 재전달, 회수, 원본 불명확 시 미발송, 부분 실패, 격리 모드(본인 저장함만), 연결 종료');

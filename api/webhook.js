@@ -439,12 +439,37 @@ export function createHandler(sql, tg, env, personalFactory = null) {
         return res.status(200).send('ok');
       }
       if (/^\/remove(?:\s|$)/.test(value)) {
-        const target = value.split(/\s+/)[1];
-        if (!target) await send(chatId, '사용법: /remove chat_id\n(/list 로 chat_id 확인)');
+        let target = value.split(/\s+/)[1], label = target;
+        // v2.1: a short number means the /list position; removes from both routes.
+        if (personalOn() && /^\d{1,3}$/.test(target || '')) {
+          const item = (await unifiedList())[Number(target) - 1];
+          if (!item) { await send(chatId, `/list 에 ${target}번이 없습니다.`); return res.status(200).send('ok'); }
+          target = item.id; label = `${item.name || ''} (${item.id})`;
+        }
+        if (!target) await send(chatId, '사용법: /remove 번호 또는 chat_id\n(/list 로 확인)');
+        else if (isAdmin(target)) await send(chatId, '본인 계정은 삭제할 수 없습니다.');
         else {
           const removed = await sql`DELETE FROM recipients WHERE chat_id = ${target} RETURNING chat_id`;
-          await send(chatId, removed.length ? `삭제 완료: ${target}` : `해당 chat_id가 없습니다: ${target}`);
+          const premoved = personalOn() ? await sql`DELETE FROM callbot_personal_targets WHERE user_id = ${target} RETURNING user_id` : [];
+          await send(chatId, removed.length || premoved.length
+            ? `삭제 완료: ${label}${premoved.length ? ' (개인 채팅 등록도 해제)' : ''}\n다시 넣기: /add ${target}`
+            : `해당 chat_id가 없습니다: ${target}`);
         }
+        return res.status(200).send('ok');
+      }
+      if (/^\/add(?:\s|$)/.test(value)) {
+        const target = (value.split(/\s+/)[1] || '').trim();
+        if (!/^\d{5,}$/.test(target)) { await send(chatId, '사용법: /add chat_id (봇을 한 번이라도 시작했던 분만 가능)'); return res.status(200).send('ok'); }
+        const info = await tg('getChat', { chat_id: target });
+        if (!info.ok || info.result?.type !== 'private') {
+          await send(chatId, `추가 실패: 봇을 시작한 적이 없거나 봇을 차단한 분입니다 (${target}). 그분이 /start 를 누르면 자동 등록됩니다.`);
+          return res.status(200).send('ok');
+        }
+        const c = info.result;
+        const nm = [c.first_name, c.last_name].filter(Boolean).join(' ') + (c.username ? ` (@${c.username})` : '');
+        await sql`INSERT INTO recipients (chat_id, name) VALUES (${target}, ${nm})
+          ON CONFLICT (chat_id) DO UPDATE SET name = ${nm}`;
+        await send(chatId, `봇 DM 명단에 추가: ${nm} — ${target}`);
         return res.status(200).send('ok');
       }
       if (/^\/revoke(?:\s|$)/.test(value)) {
@@ -458,7 +483,7 @@ export function createHandler(sql, tg, env, personalFactory = null) {
         return res.status(200).send('ok');
       }
       if (value.startsWith('/')) {
-        await send(chatId, '명령어: /list · /remove chat_id · /revoke (원본에 답장). 원본을 수정하면 수신자 메시지도 수정됩니다. 첨부 교체는 원본에 새 첨부로 답장하세요.' +
+        await send(chatId, '명령어: /list · /remove chat_id · /add chat_id · /revoke (원본에 답장). 원본을 수정하면 수신자 메시지도 수정됩니다. 첨부 교체는 원본에 새 첨부로 답장하세요.' +
           (personalOn() ? '\n개인 채팅: /padd 번호(또는 이름) · /premove 번호. 원본 수정 시 개인 채팅은 이전 메시지 회수 후 재전달됩니다.' : ''));
         return res.status(200).send('ok');
       }
