@@ -1,4 +1,6 @@
 import { neon } from '@neondatabase/serverless';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createPersonal } from '../lib/personal.js';
 
 const db = neon(process.env.DATABASE_URL);
 const endpoint = `https://api.telegram.org/bot${process.env.TG_TOKEN}`;
@@ -21,11 +23,107 @@ function count(rows) {
   return `성공 ${rows.filter(x => x.status === 'sent').length}명 · 실패 ${rows.filter(x => x.status === 'failed').length}명 · 확인 필요 ${rows.filter(x => x.status === 'sending').length}명`;
 }
 
-export function createHandler(sql, tg, env) {
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+export function createHandler(sql, tg, env, personalFactory = null) {
   const isAdmin = id => !!env.ADMIN_CHAT_ID && id != null && String(id) === String(env.ADMIN_CHAT_ID);
   if (env.ISOLATED_TEST_CHAT_ID && !isAdmin(env.ISOLATED_TEST_CHAT_ID))
     throw new Error('ISOLATED_TEST_CHAT_ID must equal ADMIN_CHAT_ID');
   const send = (id, text, extra = {}) => tg('sendMessage', { chat_id: id, text, ...extra });
+  const isIsolated = () => !!(env.ISOLATED_TEST_CHAT_ID && isAdmin(env.ISOLATED_TEST_CHAT_ID));
+
+  // ---- v2.1 personal-chat forwarding (off unless PERSONAL_FWD=on) ----
+  // One MTProto connection per request, closed when the request ends.
+  const requestScope = new AsyncLocalStorage();
+  let botName = null;
+  const personalOn = () => !!personalFactory;
+  async function pf() {
+    const scope = requestScope.getStore();
+    return (scope.client ||= await personalFactory());
+  }
+  async function botUsername() {
+    if (botName) return botName;
+    if (env.BOT_USERNAME) return (botName = env.BOT_USERNAME.replace(/^@/, ''));
+    const me = await tg('getMe', {});
+    return (botName = me.result?.username);
+  }
+  // Isolated test: the only personal target is the admin's own Saved Messages.
+  async function personalTargets() {
+    if (isIsolated()) return [{ user_id: 0, self: true, name: '저장한 메시지(격리 테스트)' }];
+    return sql`SELECT user_id, access_hash, name FROM callbot_personal_targets ORDER BY added_at, user_id`;
+  }
+  const pcount = rows => `성공 ${rows.filter(x => x.status === 'sent').length}명 · 실패 ${rows.filter(x => x.status === 'failed').length}명 · 확인 필요 ${rows.filter(x => x.status === 'sending').length}명`;
+
+  async function personalSend(job, sinceSec) {
+    const targets = await personalTargets();
+    if (!targets.length) return null;
+    const client = await pf(), bot = await botUsername();
+    let sourceId = null;
+    for (let i = 0; i < 3 && !sourceId; i++) {
+      sourceId = await client.findSource(bot, sinceSec);
+      if (!sourceId) await sleep(800);
+    }
+    if (!sourceId) return '개인 채팅: 원본 확인 실패로 전달하지 않음 (0명)';
+    for (const t of targets) {
+      const claim = await sql`INSERT INTO callbot_personal_deliveries
+        (campaign_id, target_user_id, source_user_message_id, status)
+        VALUES (${job.id}, ${t.user_id}, ${sourceId}, 'sending')
+        ON CONFLICT (campaign_id, target_user_id) DO NOTHING RETURNING target_user_id`;
+      if (!claim.length) continue;
+      try {
+        const fwd = await client.forward(bot, t, sourceId);
+        await sql`UPDATE callbot_personal_deliveries SET status = 'sent', forwarded_message_id = ${fwd},
+          error = NULL, updated_at = now() WHERE campaign_id = ${job.id} AND target_user_id = ${t.user_id}`;
+      } catch (error) {
+        await sql`UPDATE callbot_personal_deliveries SET status = 'failed',
+          error = ${String(error.message || error).slice(0, 300)}, updated_at = now()
+          WHERE campaign_id = ${job.id} AND target_user_id = ${t.user_id}`;
+      }
+      await sleep(700);
+    }
+    return `개인 채팅: ${pcount(await sql`SELECT status FROM callbot_personal_deliveries WHERE campaign_id = ${job.id}`)}`;
+  }
+  // Correction = delete the old forward in each personal chat, then forward the edited copy again.
+  async function personalChange(source, revoke) {
+    const jobs = await sql`SELECT id FROM callbot_campaigns
+      WHERE source_chat_id = ${source.chat.id} AND source_message_id = ${source.message_id}`;
+    if (!jobs.length) return null;
+    const rows = await sql`SELECT d.target_user_id, d.source_user_message_id, d.forwarded_message_id,
+        t.access_hash FROM callbot_personal_deliveries d
+      LEFT JOIN callbot_personal_targets t ON t.user_id = d.target_user_id
+      WHERE d.campaign_id = ${jobs[0].id} AND d.status = 'sent'`;
+    if (!rows.length) return null;
+    const client = await pf(), bot = await botUsername();
+    let success = 0, failed = 0;
+    for (const r of rows) {
+      const t = { user_id: r.target_user_id, access_hash: r.access_hash, self: String(r.target_user_id) === '0' };
+      try {
+        await client.remove(t, r.forwarded_message_id);
+        if (revoke) {
+          await sql`UPDATE callbot_personal_deliveries SET status = 'revoked', updated_at = now()
+            WHERE campaign_id = ${jobs[0].id} AND target_user_id = ${r.target_user_id}`;
+        } else {
+          const fwd = await client.forward(bot, t, r.source_user_message_id);
+          await sql`UPDATE callbot_personal_deliveries SET forwarded_message_id = ${fwd}, updated_at = now()
+            WHERE campaign_id = ${jobs[0].id} AND target_user_id = ${r.target_user_id}`;
+        }
+        success++;
+      } catch (error) {
+        failed++;
+        await sql`UPDATE callbot_personal_deliveries SET error = ${String(error.message || error).slice(0, 300)},
+          updated_at = now() WHERE campaign_id = ${jobs[0].id} AND target_user_id = ${r.target_user_id}`;
+      }
+      await sleep(700);
+    }
+    return `개인 채팅 ${revoke ? '회수' : '회수 후 재전달'}: 성공 ${success}명 · 실패 ${failed}명`;
+  }
+  async function withPersonal(source, base, revoke = false) {
+    if (!personalOn()) return base;
+    let extra;
+    try { extra = await personalChange(source, revoke); }
+    catch (error) { extra = `개인 채팅 처리 오류: ${String(error.message || error).slice(0, 120)}`; }
+    return extra ? `${base}\n${extra}` : base;
+  }
 
   async function campaign(source, kind) {
     const rows = await sql`INSERT INTO callbot_campaigns
@@ -41,6 +139,9 @@ export function createHandler(sql, tg, env) {
     const recipients = isolated
       ? [{ chat_id: env.ISOLATED_TEST_CHAT_ID }]
       : await sql`SELECT chat_id FROM recipients`;
+    // Personal forwarding needs the bot's copy in the admin's own chat as the forward source.
+    if (personalOn() && job.source_kind === 'admin' &&
+        !recipients.some(r => isAdmin(r.chat_id))) recipients.push({ chat_id: env.ADMIN_CHAT_ID });
     for (let offset = 0; offset < recipients.length; offset += 5) {
       await Promise.all(recipients.slice(offset, offset + 5).map(async recipient => {
       // Claim before calling Telegram. A crash after acceptance remains "sending".
@@ -105,7 +206,7 @@ export function createHandler(sql, tg, env) {
     }
     return `${revoke ? '회수' : replacement ? '첨부 교체' : '수정'}: 성공 ${success}명 · 실패 ${failed}명`;
   }
-  return async (req, res) => {
+  const handle = async (req, res) => {
     if (req.method !== 'POST') return res.status(200).send('ok');
     if (!env.TG_SECRET || req.headers['x-telegram-bot-api-secret-token'] !== env.TG_SECRET)
       return res.status(401).send('unauthorized');
@@ -115,6 +216,18 @@ export function createHandler(sql, tg, env) {
         const cb = update.callback_query, chatId = cb.message?.chat?.id;
         await tg('answerCallbackQuery', { callback_query_id: cb.id });
         if (!isAdmin(cb.from?.id) || !isAdmin(chatId)) return res.status(200).send('ignored');
+        const add = /^padd:(\d+)$/.exec(cb.data || '');
+        if (add && personalOn()) {
+          const found = (await (await pf()).search(add[1])).find(x => x.user_id === add[1]);
+          if (!found) { await send(chatId, '대상을 다시 찾지 못했습니다. /padd 로 다시 검색해 주세요.'); return res.status(200).send('ok'); }
+          await sql`INSERT INTO callbot_personal_targets (user_id, access_hash, name)
+            VALUES (${found.user_id}, ${found.access_hash}, ${found.name})
+            ON CONFLICT (user_id) DO UPDATE SET access_hash = ${found.access_hash}, name = ${found.name}`;
+          const dup = await sql`SELECT chat_id FROM recipients WHERE chat_id = ${found.user_id}`;
+          await send(chatId, `개인 채팅 대상 추가: ${found.name}` +
+            (dup.length ? '\n※ 이 분은 봇 구독자이기도 해서 봇 DM과 개인 채팅으로 두 번 받게 됩니다.' : ''));
+          return res.status(200).send('ok');
+        }
         const match = /^(send|cancel):(\d+)$/.exec(cb.data || '');
         if (!match) return res.status(200).send('ignored');
         const id = Number(match[2]);
@@ -131,9 +244,15 @@ export function createHandler(sql, tg, env) {
         const source = { chat: { id: chatId }, message_id: drafts[0].source_message_id };
         const job = await campaign(source, 'admin');
         if (!job) return res.status(200).send('already-sent');
+        const sinceSec = Math.floor(Date.now() / 1000) - 3;
         const report = await deliver(job);
         await sql`UPDATE callbot_drafts SET status = 'sent' WHERE id = ${id}`;
-        await send(chatId, `전체 발송 결과: ${report}`);
+        let personalReport = null;
+        if (personalOn()) {
+          try { personalReport = await personalSend(job, sinceSec); }
+          catch (error) { personalReport = `개인 채팅 처리 오류: ${String(error.message || error).slice(0, 120)}`; }
+        }
+        await send(chatId, `전체 발송 결과: ${report}` + (personalReport ? `\n${personalReport}` : ''));
         return res.status(200).send('ok');
       }
       if (update.channel_post) {
@@ -155,7 +274,8 @@ export function createHandler(sql, tg, env) {
       }
       if (update.edited_message?.chat?.type === 'private') {
         const msg = update.edited_message;
-        if (isAdmin(msg.chat.id) && isAdmin(msg.from?.id)) await send(msg.chat.id, await change(msg));
+        if (isAdmin(msg.chat.id) && isAdmin(msg.from?.id))
+          await send(msg.chat.id, await withPersonal(msg, await change(msg)));
         return res.status(200).send('ok');
       }
       const msg = update.message;
@@ -187,9 +307,33 @@ export function createHandler(sql, tg, env) {
       }
       if (/^\/list(?:\s|$)/.test(value)) {
         const rows = await sql`SELECT chat_id, name, added_at FROM recipients ORDER BY added_at`;
-        await send(chatId, rows.length
+        let text = rows.length
           ? `수신자 ${rows.length}명\n${rows.map((r, i) => `${i + 1}. ${r.name || '(이름없음)'} — ${r.chat_id}`).join('\n')}`
-          : '등록된 수신자가 없습니다.');
+          : '등록된 수신자가 없습니다.';
+        if (personalOn()) {
+          const targets = await personalTargets();
+          text += `\n\n개인 채팅 대상 ${targets.length}명\n` +
+            (targets.map((t, i) => `${i + 1}. ${t.name || '(이름없음)'}`).join('\n') || '(없음) /padd 이름 으로 추가');
+        }
+        await send(chatId, text);
+        return res.status(200).send('ok');
+      }
+      if (personalOn() && /^\/padd(?:\s|$)/.test(value)) {
+        const query = value.replace(/^\/padd\s*/, '').trim();
+        if (!query) { await send(chatId, '사용법: /padd 이름 또는 @아이디 (기존 1:1 채팅이 있는 분만 검색됩니다)'); return res.status(200).send('ok'); }
+        const found = (await (await pf()).search(query)).slice(0, 8);
+        await send(chatId, found.length ? `「${query}」 검색 결과 ${found.length}건 — 추가할 분을 누르세요` : `「${query}」와 일치하는 개인 채팅이 없습니다.`,
+          found.length ? { reply_markup: { inline_keyboard: found.map(f => [{ text: `추가: ${f.name}`.slice(0, 60), callback_data: `padd:${f.user_id}` }]) } } : {});
+        return res.status(200).send('ok');
+      }
+      if (personalOn() && /^\/premove(?:\s|$)/.test(value)) {
+        const n = Number(value.split(/\s+/)[1]);
+        const rows = await sql`SELECT user_id, access_hash, name FROM callbot_personal_targets ORDER BY added_at, user_id`;
+        if (!n || n < 1 || n > rows.length) await send(chatId, '사용법: /premove 번호 (/list 의 개인 채팅 대상 번호)');
+        else {
+          await sql`DELETE FROM callbot_personal_targets WHERE user_id = ${rows[n - 1].user_id}`;
+          await send(chatId, `개인 채팅 대상 삭제: ${rows[n - 1].name}`);
+        }
         return res.status(200).send('ok');
       }
       if (/^\/remove(?:\s|$)/.test(value)) {
@@ -203,16 +347,17 @@ export function createHandler(sql, tg, env) {
       }
       if (/^\/revoke(?:\s|$)/.test(value)) {
         await send(chatId, msg.reply_to_message
-          ? await change(msg.reply_to_message, null, true)
+          ? await withPersonal(msg.reply_to_message, await change(msg.reply_to_message, null, true), true)
           : '회수할 원본 메시지에 답장으로 /revoke를 입력해주세요.');
         return res.status(200).send('ok');
       }
       if (media(msg) && msg.reply_to_message) {
-        await send(chatId, await change(msg.reply_to_message, msg, false));
+        await send(chatId, await withPersonal(msg.reply_to_message, await change(msg.reply_to_message, msg, false)));
         return res.status(200).send('ok');
       }
       if (value.startsWith('/')) {
-        await send(chatId, '명령어: /list · /remove chat_id · /revoke (원본에 답장). 원본을 수정하면 수신자 메시지도 수정됩니다. 첨부 교체는 원본에 새 첨부로 답장하세요.');
+        await send(chatId, '명령어: /list · /remove chat_id · /revoke (원본에 답장). 원본을 수정하면 수신자 메시지도 수정됩니다. 첨부 교체는 원본에 새 첨부로 답장하세요.' +
+          (personalOn() ? '\n개인 채팅: /padd 이름 · /premove 번호. 원본 수정 시 개인 채팅은 이전 메시지 회수 후 재전달됩니다.' : ''));
         return res.status(200).send('ok');
       }
       if (!value && !media(msg)) return res.status(200).send('ignored');
@@ -222,7 +367,8 @@ export function createHandler(sql, tg, env) {
       if (!draft.length) return res.status(200).send('duplicate');
       const isolated = env.ISOLATED_TEST_CHAT_ID && isAdmin(env.ISOLATED_TEST_CHAT_ID);
       const recipients = isolated ? [{ chat_id: env.ISOLATED_TEST_CHAT_ID }] : await sql`SELECT chat_id FROM recipients`;
-      await send(chatId, `${isolated ? '격리 테스트: 본인 계정' : `수신자 ${recipients.length}명`}에게 전체 발송하시겠습니까?`, {
+      const ptext = personalOn() ? ` + 개인 채팅 ${(await personalTargets()).length}명` : '';
+      await send(chatId, `${isolated ? '격리 테스트: 본인 계정' : `수신자 ${recipients.length}명`}${ptext}에게 전체 발송하시겠습니까?`, {
         reply_to_message_id: msg.message_id,
         reply_markup: { inline_keyboard: [[
           { text: '전체 발송', callback_data: `send:${draft[0].id}` },
@@ -235,5 +381,11 @@ export function createHandler(sql, tg, env) {
       return res.status(500).send('retry');
     }
   };
+  return async (req, res) => {
+    const scope = {};
+    try { return await requestScope.run(scope, () => handle(req, res)); }
+    finally { if (scope.client) await scope.client.close(); }
+  };
 }
-export default createHandler(db, telegram, process.env);
+const personal = process.env.PERSONAL_FWD === 'on' ? () => createPersonal(process.env) : null;
+export default createHandler(db, telegram, process.env, personal);

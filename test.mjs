@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 const source = readFileSync(new URL('./api/webhook.js', import.meta.url), 'utf8')
   .replace("import { neon } from '@neondatabase/serverless';", '')
   .replace('const db = neon(process.env.DATABASE_URL);', '')
-  .replace('export default createHandler(db, telegram, process.env);', '');
+  .replace("import { createPersonal } from '../lib/personal.js';", '')
+  .replace(/const personal = process\.env\.PERSONAL_FWD[\s\S]*$/, '');
 const { createHandler } = await import('data:text/javascript,' + encodeURIComponent(source));
 
 const state = { drafts: [], campaigns: [], deliveries: [], recipients: [{ chat_id: 20 }, { chat_id: 21 }], calls: [] };

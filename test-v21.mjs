@@ -1,0 +1,201 @@
+// v2.1 personal-forwarding mock test. No network, no real Telegram, no real DB.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const source = readFileSync(new URL('./api/webhook.js', import.meta.url), 'utf8')
+  .replace("import { neon } from '@neondatabase/serverless';", '')
+  .replace('const db = neon(process.env.DATABASE_URL);', '')
+  .replace("import { createPersonal } from '../lib/personal.js';", '')
+  .replace(/const personal = process\.env\.PERSONAL_FWD[\s\S]*$/, '');
+const { createHandler } = await import('data:text/javascript,' + encodeURIComponent(source));
+
+function world({ isolated = false, ambiguous = false, failTarget = null } = {}) {
+  const st = {
+    drafts: [], campaigns: [], deliveries: [], ptargets: [], pdel: [], calls: [], pf: [],
+    recipients: [{ chat_id: 20 }, { chat_id: 21 }], opened: 0, closed: 0,
+  };
+  const norm = parts => parts.join('?').replace(/\s+/g, ' ').trim();
+  async function sql(parts, ...v) {
+    const q = norm(parts);
+    if (q.startsWith('INSERT INTO callbot_drafts')) {
+      if (st.drafts.some(x => x.source_message_id === v[1])) return [];
+      const row = { id: st.drafts.length + 1, admin_chat_id: v[0], source_message_id: v[1], status: 'pending' };
+      st.drafts.push(row); return [row];
+    }
+    if (q.startsWith('UPDATE callbot_drafts SET status =')) {
+      const status = q.includes("'cancelled'") ? 'cancelled' : q.includes("'sending'") ? 'sending' : 'sent';
+      const row = st.drafts.find(x => x.id === v[0] && (status === 'sent' || x.status === 'pending'));
+      if (!row) return []; row.status = status; return [row];
+    }
+    if (q.startsWith('INSERT INTO callbot_campaigns')) {
+      if (st.campaigns.some(x => x.source_chat_id === v[0] && x.source_message_id === v[1])) return [];
+      const row = { id: st.campaigns.length + 1, source_chat_id: v[0], source_message_id: v[1], source_kind: v[2] };
+      st.campaigns.push(row); return [row];
+    }
+    if (q.startsWith('SELECT * FROM callbot_campaigns') || q.startsWith('SELECT id FROM callbot_campaigns'))
+      return st.campaigns.filter(x => x.source_chat_id === v[0] && x.source_message_id === v[1]);
+    if (q.startsWith('INSERT INTO callbot_deliveries')) {
+      if (st.deliveries.some(x => x.campaign_id === v[0] && x.chat_id === v[1])) return [];
+      st.deliveries.push({ campaign_id: v[0], chat_id: v[1], status: 'sending' }); return [{ chat_id: v[1] }];
+    }
+    if (q.startsWith('UPDATE callbot_deliveries')) {
+      const row = st.deliveries.find(x => x.campaign_id === v.at(-2) && x.chat_id === v.at(-1));
+      if (row && q.includes("status = 'sent'")) { row.status = 'sent'; row.recipient_message_id = v[0]; }
+      else if (row && q.includes("status = 'failed'")) row.status = 'failed';
+      else if (row && q.includes('status = ?')) row.status = v[0];
+      return [];
+    }
+    if (q.startsWith('SELECT chat_id, recipient_message_id FROM callbot_deliveries'))
+      return st.deliveries.filter(x => x.campaign_id === v[0] && x.status === 'sent');
+    if (q.startsWith('SELECT status FROM callbot_deliveries')) return st.deliveries.filter(x => x.campaign_id === v[0]);
+    if (q.startsWith('SELECT chat_id FROM recipients WHERE')) return st.recipients.filter(x => String(x.chat_id) === String(v[0]));
+    if (q.startsWith('SELECT chat_id FROM recipients')) return st.recipients;
+    if (q.startsWith('SELECT chat_id, name, added_at FROM recipients')) return st.recipients;
+    if (q.startsWith('SELECT user_id, access_hash, name FROM callbot_personal_targets')) return st.ptargets;
+    if (q.startsWith('INSERT INTO callbot_personal_targets')) {
+      const ex = st.ptargets.find(x => x.user_id === v[0]);
+      if (ex) Object.assign(ex, { access_hash: v[3], name: v[4] });
+      else st.ptargets.push({ user_id: v[0], access_hash: v[1], name: v[2] });
+      return [];
+    }
+    if (q.startsWith('DELETE FROM callbot_personal_targets')) {
+      st.ptargets = st.ptargets.filter(x => x.user_id !== v[0]); return [];
+    }
+    if (q.startsWith('INSERT INTO callbot_personal_deliveries')) {
+      if (st.pdel.some(x => x.campaign_id === v[0] && x.target_user_id === v[1])) return [];
+      st.pdel.push({ campaign_id: v[0], target_user_id: v[1], source_user_message_id: v[2], status: 'sending' });
+      return [{ target_user_id: v[1] }];
+    }
+    if (q.startsWith('UPDATE callbot_personal_deliveries')) {
+      const row = st.pdel.find(x => x.campaign_id === v.at(-2) && x.target_user_id === v.at(-1));
+      if (q.includes("status = 'sent'")) { row.status = 'sent'; row.forwarded_message_id = v[0]; row.error = null; }
+      else if (q.includes("status = 'failed'")) { row.status = 'failed'; row.error = v[0]; }
+      else if (q.includes("status = 'revoked'")) row.status = 'revoked';
+      else if (q.includes('SET forwarded_message_id')) row.forwarded_message_id = v[0];
+      else if (q.includes('SET error')) row.error = v[0];
+      return [];
+    }
+    if (q.startsWith('SELECT status FROM callbot_personal_deliveries')) return st.pdel.filter(x => x.campaign_id === v[0]);
+    if (q.startsWith('SELECT d.target_user_id')) return st.pdel.filter(x => x.campaign_id === v[0] && x.status === 'sent')
+      .map(x => ({ ...x, access_hash: st.ptargets.find(t => t.user_id === x.target_user_id)?.access_hash ?? null }));
+    throw new Error('Unexpected SQL: ' + q);
+  }
+  async function tg(method, payload) {
+    st.calls.push({ method, payload });
+    if (method === 'getMe') return { ok: true, result: { username: 'sh_call_bot' } };
+    return { ok: true, result: { message_id: 500 + st.calls.length } };
+  }
+  let fwdSeq = 9000;
+  const factory = async () => {
+    st.opened++;
+    return {
+      async findSource(bot, since) { st.pf.push(['find', bot, since]); return ambiguous ? null : 4242; },
+      async forward(bot, t, src) {
+        if (String(t.user_id) === String(failTarget)) throw new Error('PEER_ID_INVALID');
+        st.pf.push(['fwd', bot, t.self ? 'self' : String(t.user_id), src]); return ++fwdSeq;
+      },
+      async remove(t, id) { st.pf.push(['del', t.self ? 'self' : String(t.user_id), Number(id)]); },
+      async search(q) {
+        const all = [{ user_id: '301', access_hash: 'h301', name: '김매니저 (@kim)' },
+          { user_id: '21', access_hash: 'h21', name: '박매니저' }];
+        return all.filter(x => x.user_id === q || x.name.includes(q));
+      },
+      async close() { st.closed++; },
+    };
+  };
+  const env = { TG_SECRET: 's', ADMIN_CHAT_ID: '10', ...(isolated ? { ISOLATED_TEST_CHAT_ID: '10' } : {}) };
+  const handler = createHandler(sql, tg, env, factory);
+  async function post(update) {
+    const res = { code: 0, body: '', status(c) { this.code = c; return this; }, send(b) { this.body = b; return this; } };
+    await handler({ method: 'POST', headers: { 'x-telegram-bot-api-secret-token': 's' }, body: update }, res);
+    return res;
+  }
+  const lastText = () => st.calls.filter(c => c.method === 'sendMessage').at(-1)?.payload.text;
+  return { st, post, lastText };
+}
+const admin = { id: 10 }, chat = { id: 10, type: 'private' };
+const msg = (id, text) => ({ message: { message_id: id, chat, from: admin, text } });
+const click = (data) => ({ callback_query: { id: 'c', from: admin, data, message: { chat } } });
+
+// 1. target management: /padd search -> button -> add, duplicate warning, /list, /premove
+{
+  const w = world();
+  await w.post(msg(1, '/padd 매니저'));
+  const kb = w.st.calls.at(-1).payload.reply_markup.inline_keyboard;
+  assert.equal(kb.length, 2);
+  await w.post(click('padd:301'));
+  assert.match(w.lastText(), /개인 채팅 대상 추가: 김매니저/);
+  await w.post(click('padd:21'));
+  assert.match(w.lastText(), /두 번 받게 됩니다/);           // 21 is also a bot subscriber
+  await w.post(msg(2, '/list'));
+  assert.match(w.lastText(), /개인 채팅 대상 2명/);
+  await w.post(msg(3, '/premove 2'));
+  assert.match(w.lastText(), /삭제: 박매니저/);
+  assert.equal(w.st.ptargets.length, 1);
+  assert.equal(w.st.opened, w.st.closed, 'MTProto client closed after each request');
+}
+
+// 2. send: prompt count, bot delivery + admin copy, personal forward, idempotent click
+{
+  const w = world();
+  w.st.ptargets.push({ user_id: '301', access_hash: 'h301', name: '김' }, { user_id: '302', access_hash: 'h302', name: '이' });
+  await w.post(msg(5, '삼성E&A 비중확대 [TEST]'));
+  assert.match(w.lastText(), /수신자 2명 \+ 개인 채팅 2명에게 전체 발송/);
+  await w.post(click('send:1'));
+  const copies = w.st.calls.filter(c => c.method === 'copyMessage').map(c => c.payload.chat_id);
+  assert.deepEqual(copies.sort(), [20, 21, '10'].sort(), 'admin copy added as forward source');
+  assert.deepEqual(w.st.pf.filter(x => x[0] === 'fwd').map(x => x[2]), ['301', '302']);
+  assert.ok(w.st.pf.every(x => x[0] !== 'fwd' || x[3] === 4242));
+  assert.match(w.lastText(), /전체 발송 결과: 성공 3명.*\n개인 채팅: 성공 2명 · 실패 0명/);
+  const before = w.st.pf.length;
+  await w.post(click('send:1'));                                  // double click
+  assert.equal(w.st.pf.length, before, 'no duplicate forward');
+
+  // 3. edit original -> bot edit + personal delete & re-forward
+  await w.post({ edited_message: { message_id: 5, chat, from: admin, text: '삼성E&A 비중확대 [TEST 수정]' } });
+  const tail = w.st.pf.slice(before);
+  assert.deepEqual(tail.map(x => x[0]), ['del', 'fwd', 'del', 'fwd']);
+  assert.match(w.lastText(), /수정: 성공 3명.*\n개인 채팅 회수 후 재전달: 성공 2명/);
+  assert.ok(w.st.pdel.every(x => x.forwarded_message_id >= 9003), 'new forward ids stored');
+
+  // 4. revoke -> delete only
+  const b2 = w.st.pf.length;
+  await w.post({ message: { message_id: 6, chat, from: admin, text: '/revoke', reply_to_message: { message_id: 5, chat } } });
+  assert.deepEqual(w.st.pf.slice(b2).map(x => x[0]), ['del', 'del']);
+  assert.ok(w.st.pdel.every(x => x.status === 'revoked'));
+  assert.match(w.lastText(), /개인 채팅 회수: 성공 2명/);
+  assert.equal(w.st.opened, w.st.closed);
+}
+
+// 5. ambiguous source -> forward nothing (fail safe)
+{
+  const w = world({ ambiguous: true });
+  w.st.ptargets.push({ user_id: '301', access_hash: 'h301', name: '김' });
+  await w.post(msg(5, 'x'));
+  await w.post(click('send:1'));
+  assert.equal(w.st.pf.filter(x => x[0] === 'fwd').length, 0);
+  assert.match(w.lastText(), /원본 확인 실패로 전달하지 않음/);
+}
+
+// 6. one target fails -> others continue, no retry
+{
+  const w = world({ failTarget: '302' });
+  w.st.ptargets.push({ user_id: '301', access_hash: 'h', name: 'a' }, { user_id: '302', access_hash: 'h', name: 'b' });
+  await w.post(msg(5, 'x'));
+  await w.post(click('send:1'));
+  assert.match(w.lastText(), /개인 채팅: 성공 1명 · 실패 1명/);
+  assert.equal(w.st.pdel.find(x => x.target_user_id === '302').error, 'PEER_ID_INVALID');
+}
+
+// 7. isolated test -> only admin's Saved Messages, DB targets ignored, subscribers untouched
+{
+  const w = world({ isolated: true });
+  w.st.ptargets.push({ user_id: '301', access_hash: 'h', name: '실제 매니저' });
+  await w.post(msg(5, 'x'));
+  assert.match(w.lastText(), /격리 테스트: 본인 계정 \+ 개인 채팅 1명/);
+  await w.post(click('send:1'));
+  assert.deepEqual(w.st.calls.filter(c => c.method === 'copyMessage').map(c => c.payload.chat_id), ['10']);
+  assert.deepEqual(w.st.pf.filter(x => x[0] === 'fwd').map(x => x[2]), ['self']);
+}
+
+console.log('PASS v2.1: 대상 추가/중복 경고/삭제, 발송 확인 인원, 관리자 원본 사본, 개인 포워딩, 중복 클릭 차단, 수정→회수 후 재전달, 회수, 원본 불명확 시 미발송, 부분 실패, 격리 모드(본인 저장함만), 연결 종료');
