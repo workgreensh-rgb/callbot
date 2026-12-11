@@ -227,7 +227,13 @@ export function createHandler(sql, tg, env, personalFactory = null) {
       const url = `https://${env.PRODUCTION_HOST || 'callbot-hazel.vercel.app'}/api/webhook`;
       result = await tg('setWebhook', { url, secret_token: env.TG_SECRET, allowed_updates: allowed });
     }
-    return res.status(200).json({ action, ok: result ? !!result.ok : null,
+    // Format check only; never returns the session itself.
+    const sess = String(env.TG_USER_SESSION || '').trim();
+    const session_check = { length: sess.length, starts_with_1: sess.startsWith('1'),
+      base64_chars_only: /^[A-Za-z0-9+/=_-]*$/.test(sess.slice(1)),
+      api_id_numeric: /^\d+$/.test(String(env.TG_API_ID || '').trim()),
+      api_hash_len: String(env.TG_API_HASH || '').trim().length };
+    return res.status(200).json({ action, ok: result ? !!result.ok : null, session_check,
       description: result?.description || null, webhook: await show() });
   }
 
